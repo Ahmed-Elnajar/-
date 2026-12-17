@@ -172,3 +172,63 @@ def events():
 
 @app.get("/health")
 def health(): return {"status":"ok","mode":"single-device-pilot"}
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page():
+    b = current_brand()
+    return layout(f"""<div class="card"><h2>بيانات الشركة المستخدمة للنظام</h2>
+<p>يمكن لكل منشأة إدخال بياناتها وشعارها ليظهرا في واجهة البرنامج والمطبوعات والتقارير التي ستضاف لاحقًا.</p>
+<form method="post" action="/settings" enctype="multipart/form-data">
+<label>اسم الشركة / المنشأة</label><br><input name="company_name" maxlength="180" required value="{html.escape(b['company_name'], quote=True)}"><br>
+<label>رقم الهاتف</label><br><input name="phone" maxlength="60" value="{html.escape(b['phone'], quote=True)}"><br>
+<label>العنوان</label><br><input name="address" maxlength="250" value="{html.escape(b['address'], quote=True)}"><br>
+<label>الرقم الضريبي</label><br><input name="tax_number" maxlength="80" value="{html.escape(b['tax_number'], quote=True)}"><br>
+<label>شعار الشركة (PNG / JPG / WEBP — بحد أقصى 3 ميجابايت)</label><br><input type="file" name="logo" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"><br>
+<button type="submit">حفظ بيانات الشركة</button></form></div>
+<div class="card"><h3>بيانات حقوق البرنامج</h3><p>حقوق الحفظ والتطوير: شركة رؤية براند</p><p>الإدارة الفنية: م. أحمد النجار — 01062167763</p></div>""")
+
+@app.post("/settings")
+async def save_settings(
+    company_name: str = Form(...), phone: str = Form(""),
+    address: str = Form(""), tax_number: str = Form(""),
+    logo: UploadFile | None = File(None),
+):
+    company_name = company_name.strip()
+    if not company_name:
+        raise HTTPException(400, "اسم الشركة مطلوب")
+    for value, limit, label in [
+        (phone, 60, "الهاتف"), (address, 250, "العنوان"),
+        (tax_number, 80, "الرقم الضريبي"),
+    ]:
+        if len(value.strip()) > limit:
+            raise HTTPException(400, f"حقل {label} أطول من المسموح")
+    logo_filename = ""
+    if logo is not None and logo.filename:
+        raw = await logo.read(3 * 1024 * 1024 + 1)
+        if len(raw) > 3 * 1024 * 1024:
+            raise HTTPException(413, "حجم الشعار أكبر من 3 ميجابايت")
+        signatures = [
+            (b"\\x89PNG\\r\\n\\x1a\\n", "company-logo.png"),
+            (b"\\xff\\xd8\\xff", "company-logo.jpg"),
+            (b"RIFF", "company-logo.webp"),
+        ]
+        selected = next((name for sig, name in signatures if raw.startswith(sig)), None)
+        if selected is None or (selected.endswith(".webp") and raw[8:12] != b"WEBP"):
+            raise HTTPException(400, "صيغة ملف الشعار غير مدعومة أو الملف غير صالح")
+        (COMPANY_ASSETS / selected).write_bytes(raw)
+        logo_filename = selected
+    with Session() as s:
+        b = s.get(BrandSettings, 1)
+        if b is None:
+            b = BrandSettings(id=1, company_name=company_name)
+            s.add(b)
+        b.company_name = company_name
+        b.phone = phone.strip()
+        b.address = address.strip()
+        b.tax_number = tax_number.strip()
+        if logo_filename:
+            b.logo_filename = logo_filename
+        s.add(Event(action="تحديث بيانات الشركة", details=company_name))
+        s.commit()
+    return RedirectResponse("/settings", status_code=303)
