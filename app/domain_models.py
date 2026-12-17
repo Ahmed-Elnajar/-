@@ -142,6 +142,27 @@ class ProductionMaterialConsumption(ERPBase):
     stock_movement_id: Mapped[int] = mapped_column(ForeignKey("stock_movements.id", ondelete="RESTRICT"))
 
 
+class ProductionMaterialReturn(ERPBase):
+    """Material returned from production to its originating warehouse issue."""
+    __tablename__ = "production_material_returns"
+    __table_args__ = (
+        CheckConstraint("quantity_milli > 0", name="ck_production_return_quantity_positive"),
+        CheckConstraint("unit_cost_piasters >= 0", name="ck_production_return_cost_nonnegative"),
+        UniqueConstraint("production_order_id", "line_number", name="uq_production_return_line"),
+        UniqueConstraint("stock_movement_id", name="uq_production_return_movement"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    production_order_id: Mapped[int] = mapped_column(ForeignKey("production_orders.id", ondelete="RESTRICT"), index=True)
+    consumption_id: Mapped[int] = mapped_column(ForeignKey("production_material_consumptions.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="RESTRICT"), index=True)
+    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id", ondelete="RESTRICT"), index=True)
+    quantity_milli: Mapped[int] = mapped_column(Integer)
+    unit_cost_piasters: Mapped[int] = mapped_column(Integer)
+    total_cost_piasters: Mapped[int] = mapped_column(Integer)
+    stock_movement_id: Mapped[int] = mapped_column(ForeignKey("stock_movements.id", ondelete="RESTRICT"))
+
+
 class StockMovement(ERPBase):
     __tablename__ = "stock_movements"
     __table_args__ = (
