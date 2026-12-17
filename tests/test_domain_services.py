@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timezone
+from decimal import Decimal
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -729,7 +730,7 @@ class LedgerServiceTests(unittest.TestCase):
         self.session.commit()
         self.assertEqual(output.accepted_quantity_milli, 600)
         self.assertEqual(output.rejected_quantity_milli, 50)
-        self.assertEqual(self.production_order.completed_quantity, 0.6)
+        self.assertEqual(self.production_order.completed_quantity, Decimal("0.600"))
         self.assertEqual(self.production_order.status, "in_progress")
 
     def test_production_output_closes_order_at_planned_good_quantity(self):
@@ -743,7 +744,7 @@ class LedgerServiceTests(unittest.TestCase):
             output=ProductionOutputInput(line_number=2, accepted_quantity_milli=300),
         )
         self.session.commit()
-        self.assertEqual(self.production_order.completed_quantity, 1)
+        self.assertEqual(self.production_order.completed_quantity, Decimal("1.000"))
         self.assertEqual(self.production_order.status, "completed")
         with self.assertRaisesRegex(DomainError, "not open"):
             record_production_output(
