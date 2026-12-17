@@ -16,7 +16,7 @@ from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
-    PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
+    PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,\n    ProductionOrder, ProductionMaterialConsumption,
 )
 
 
@@ -801,3 +801,69 @@ def post_purchase_receipt(
         ))
     session.flush()
     return receipt
+
+
+@dataclass(frozen=True)
+class ProductionMaterialIssueInput:
+    line_number: int
+    warehouse_id: int
+    material_id: int
+    quantity_milli: int
+    unit_cost_piasters: int
+
+
+def issue_material_to_production_order(
+    session: Session, *, production_order_id: int,
+    issue: ProductionMaterialIssueInput, created_by: int | None = None,
+) -> ProductionMaterialConsumption:
+    """Issue one material line to production and reduce warehouse stock.
+
+    Unit cost is an explicit snapshot supplied by the caller until a formal
+    FIFO/weighted-average valuation policy is implemented. Caller owns the
+    transaction for the consumption record and stock movement.
+    """
+    if isinstance(production_order_id, bool) or not isinstance(production_order_id, int) or production_order_id <= 0:
+        raise DomainError("A valid production order is required")
+    if not isinstance(issue, ProductionMaterialIssueInput):
+        raise DomainError("Invalid production material issue")
+    if isinstance(issue.line_number, bool) or not isinstance(issue.line_number, int) or issue.line_number <= 0:
+        raise DomainError("Production issue line number must be positive")
+    if isinstance(issue.quantity_milli, bool) or not isinstance(issue.quantity_milli, int) or issue.quantity_milli <= 0:
+        raise DomainError("Production issue quantity must be a positive integer in thousandths")
+    _nonnegative_int(issue.unit_cost_piasters, "unit_cost_piasters")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
+    order = session.get(ProductionOrder, production_order_id)
+    if order is None or order.status not in {"planned", "in_progress"}:
+        raise DomainError("Production order was not found or is not open for material issue")
+    warehouse = session.get(Warehouse, issue.warehouse_id)
+    material = session.get(Material, issue.material_id)
+    if warehouse is None or not warehouse.is_active:
+        raise DomainError("Warehouse does not exist or is inactive")
+    if material is None or not material.is_active:
+        raise DomainError("Material does not exist or is inactive")
+    if session.scalar(select(ProductionMaterialConsumption.id).where(
+        ProductionMaterialConsumption.production_order_id == production_order_id,
+        ProductionMaterialConsumption.line_number == issue.line_number,
+    )) is not None:
+        raise DomainError("Production material issue line already exists")
+    total_cost = line_cost_piasters(issue.quantity_milli, issue.unit_cost_piasters)
+    movement = record_stock_movement(
+        session, warehouse_id=issue.warehouse_id, material_id=issue.material_id,
+        movement_type="issue", quantity_milli=issue.quantity_milli,
+        unit_cost_piasters=issue.unit_cost_piasters,
+        source_type="production_order", source_id=production_order_id,
+        source_line=issue.line_number, created_by=created_by,
+    )
+    consumption = ProductionMaterialConsumption(
+        production_order_id=production_order_id, line_number=issue.line_number,
+        warehouse_id=issue.warehouse_id, material_id=issue.material_id,
+        quantity_milli=issue.quantity_milli,
+        unit_cost_piasters=issue.unit_cost_piasters,
+        total_cost_piasters=total_cost, stock_movement_id=movement.id,
+    )
+    session.add(consumption)
+    session.flush()
+    return consumption
