@@ -12,6 +12,7 @@ from app.domain_services import (
     SalesLineInput, post_sales_invoice, post_customer_receipt,
     invoice_outstanding_piasters, SupplierBillLineInput, post_supplier_bill,
     post_supplier_payment, supplier_bill_outstanding_piasters,
+    customer_statement, supplier_statement,
 )
 
 
@@ -431,6 +432,51 @@ class LedgerServiceTests(unittest.TestCase):
             )
         self.session.rollback()
 
+
+    def test_customer_statement_tracks_invoice_and_partial_receipts(self):
+        invoice = self._make_invoice("INV-STMT", 9000)
+        self.session.commit()
+        customer = self.session.get(BusinessPartner, invoice.customer_id)
+        post_customer_receipt(
+            self.session, receipt_number="RC-STMT", customer_id=customer.id,
+            receipt_date=datetime.now(timezone.utc),
+            allocations=[(invoice.id, 3500)],
+            cash_or_bank_account="1120", receivable_account="1110",
+        )
+        self.session.commit()
+        statement = customer_statement(self.session, customer_id=customer.id)
+        self.assertEqual(len(statement), 2)
+        self.assertEqual(statement[0].document_type, "فاتورة مبيعات")
+        self.assertEqual(statement[0].balance_piasters, 9000)
+        self.assertEqual(statement[1].document_type, "سند قبض")
+        self.assertEqual(statement[1].credit_piasters, 3500)
+        self.assertEqual(statement[1].balance_piasters, 5500)
+
+    def test_supplier_statement_tracks_bill_and_partial_payment(self):
+        bill = self._make_supplier_bill("BILL-STMT", 8000)
+        self.session.commit()
+        supplier = self.session.get(BusinessPartner, bill.supplier_id)
+        post_supplier_payment(
+            self.session, payment_number="SPAY-STMT", supplier_id=supplier.id,
+            payment_date=datetime.now(timezone.utc), allocations=[(bill.id, 3000)],
+            payable_account="2110", cash_or_bank_account="1120",
+        )
+        self.session.commit()
+        statement = supplier_statement(self.session, supplier_id=supplier.id)
+        self.assertEqual(len(statement), 2)
+        self.assertEqual(statement[0].document_type, "فاتورة مشتريات")
+        self.assertEqual(statement[0].balance_piasters, 8000)
+        self.assertEqual(statement[1].document_type, "سند صرف")
+        self.assertEqual(statement[1].debit_piasters, 3000)
+        self.assertEqual(statement[1].balance_piasters, 5000)
+
+    def test_partner_statements_reject_wrong_partner_type(self):
+        customer = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "C001"))
+        supplier = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "S001"))
+        with self.assertRaisesRegex(DomainError, "Supplier"):
+            supplier_statement(self.session, supplier_id=customer.id)
+        with self.assertRaisesRegex(DomainError, "Customer"):
+            customer_statement(self.session, customer_id=supplier.id)
 
 
 if __name__ == "__main__":
