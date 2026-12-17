@@ -176,7 +176,7 @@ class SalesInvoice(ERPBase):
     tax_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_piasters: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), default="posted", nullable=False)
-    journal_entry_id: Mapped[int] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"))
+    journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True)
 
 
 class SalesInvoiceLine(ERPBase):
