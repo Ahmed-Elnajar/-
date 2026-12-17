@@ -141,6 +141,26 @@ class StockMovement(ERPBase):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("erp_users.id", ondelete="RESTRICT"), nullable=True)
 
 
+class Account(ERPBase):
+    """Chart-of-accounts master; only active posting accounts accept journal lines."""
+    __tablename__ = "accounts"
+    __table_args__ = (
+        CheckConstraint(
+            "account_type IN ('asset','liability','equity','revenue','expense')",
+            name="ck_account_type_valid",
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(30), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    account_type: Mapped[str] = mapped_column(String(20))
+    parent_code: Mapped[str | None] = mapped_column(
+        ForeignKey("accounts.code", ondelete="RESTRICT"), nullable=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    allow_posting: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
 class JournalEntryRecord(ERPBase):
     __tablename__ = "journal_entries"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -168,7 +188,7 @@ class JournalLineRecord(ERPBase):
     id: Mapped[int] = mapped_column(primary_key=True)
     journal_entry_id: Mapped[int] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), index=True)
     line_number: Mapped[int] = mapped_column(Integer)
-    account_code: Mapped[str] = mapped_column(String(30), index=True)
+    account_code: Mapped[str] = mapped_column(ForeignKey("accounts.code", ondelete="RESTRICT"), index=True)
     debit_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     credit_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     description: Mapped[str] = mapped_column(String(250), default="")
