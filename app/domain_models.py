@@ -121,6 +121,25 @@ class ProductionOrder(ERPBase):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ProductionOutput(ERPBase):
+    """Accepted and rejected quantities reported by a production completion."""
+    __tablename__ = "production_outputs"
+    __table_args__ = (
+        CheckConstraint("line_number > 0", name="ck_production_output_line_positive"),
+        CheckConstraint("accepted_quantity_milli >= 0", name="ck_production_output_accepted_nonnegative"),
+        CheckConstraint("rejected_quantity_milli >= 0", name="ck_production_output_rejected_nonnegative"),
+        CheckConstraint("accepted_quantity_milli + rejected_quantity_milli > 0", name="ck_production_output_total_positive"),
+        UniqueConstraint("production_order_id", "line_number", name="uq_production_output_line"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    production_order_id: Mapped[int] = mapped_column(ForeignKey("production_orders.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    accepted_quantity_milli: Mapped[int] = mapped_column(Integer)
+    rejected_quantity_milli: Mapped[int] = mapped_column(Integer)
+    rejection_reason: Mapped[str | None] = mapped_column(String(250), nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ProductionMaterialConsumption(ERPBase):
     """Material quantity and cost issued from a warehouse to a production order."""
     __tablename__ = "production_material_consumptions"
