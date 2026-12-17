@@ -14,6 +14,7 @@ from app.domain_services import (
     post_supplier_payment, supplier_bill_outstanding_piasters,
     customer_statement, supplier_statement, PurchaseReceiptLineInput, post_purchase_receipt,
     ProductionMaterialIssueInput, issue_material_to_production_order,
+    ProductionMaterialReturnInput, return_material_from_production,
 )
 
 
@@ -574,6 +575,62 @@ class LedgerServiceTests(unittest.TestCase):
                     line_number=2, warehouse_id=self.warehouse.id,
                     material_id=self.material.id, quantity_milli=1000,
                     unit_cost_piasters=100,
+                ),
+            )
+        self.session.rollback()
+
+
+    def test_production_material_return_restores_stock_at_original_cost(self):
+        record_stock_movement(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id,
+            movement_type="receipt", quantity_milli=5000, unit_cost_piasters=200,
+            source_type="purchase", source_id=990,
+        )
+        self.session.commit()
+        issue = issue_material_to_production_order(
+            self.session, production_order_id=self.production_order.id,
+            issue=ProductionMaterialIssueInput(
+                line_number=1, warehouse_id=self.warehouse.id,
+                material_id=self.material.id, quantity_milli=2000,
+                unit_cost_piasters=200,
+            ),
+        )
+        self.session.commit()
+        returned = return_material_from_production(
+            self.session, production_order_id=self.production_order.id,
+            returned=ProductionMaterialReturnInput(
+                line_number=1, consumption_id=issue.id, quantity_milli=750,
+            ),
+        )
+        self.session.commit()
+        self.assertEqual(returned.total_cost_piasters, 150)
+        self.assertEqual(stock_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id
+        ), 3750)
+
+    def test_production_return_cannot_exceed_issue_or_reference_other_order(self):
+        issue = issue_material_to_production_order(
+            self.session, production_order_id=self.production_order.id,
+            issue=ProductionMaterialIssueInput(
+                line_number=1, warehouse_id=self.warehouse.id,
+                material_id=self.material.id, quantity_milli=1000,
+                unit_cost_piasters=100,
+            ),
+        )
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "exceeds"):
+            return_material_from_production(
+                self.session, production_order_id=self.production_order.id,
+                returned=ProductionMaterialReturnInput(
+                    line_number=1, consumption_id=issue.id, quantity_milli=1001,
+                ),
+            )
+        self.session.rollback()
+        with self.assertRaisesRegex(DomainError, "does not belong"):
+            return_material_from_production(
+                self.session, production_order_id=self.production_order.id + 999,
+                returned=ProductionMaterialReturnInput(
+                    line_number=1, consumption_id=issue.id, quantity_milli=1,
                 ),
             )
         self.session.rollback()
