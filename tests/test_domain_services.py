@@ -16,6 +16,7 @@ from app.domain_services import (
     ProductionMaterialIssueInput, issue_material_to_production_order,
     ProductionMaterialReturnInput, return_material_from_production,
     ProductionWaste, ProductionWasteInput, record_production_waste,
+    ProductionOutput, ProductionOutputInput, record_production_output,
 )
 
 
@@ -713,6 +714,57 @@ class LedgerServiceTests(unittest.TestCase):
                     line_number=1, consumption_id=issue.id,
                     quantity_milli=601, reason="هالك",
                 ),
+            )
+        self.session.rollback()
+
+
+    def test_partial_production_output_tracks_good_and_rejected_separately(self):
+        output = record_production_output(
+            self.session, production_order_id=self.production_order.id,
+            output=ProductionOutputInput(
+                line_number=1, accepted_quantity_milli=600,
+                rejected_quantity_milli=50, rejection_reason="عيب طباعة",
+            ),
+        )
+        self.session.commit()
+        self.assertEqual(output.accepted_quantity_milli, 600)
+        self.assertEqual(output.rejected_quantity_milli, 50)
+        self.assertEqual(self.production_order.completed_quantity, 0.6)
+        self.assertEqual(self.production_order.status, "in_progress")
+
+    def test_production_output_closes_order_at_planned_good_quantity(self):
+        record_production_output(
+            self.session, production_order_id=self.production_order.id,
+            output=ProductionOutputInput(line_number=1, accepted_quantity_milli=700),
+        )
+        self.session.commit()
+        record_production_output(
+            self.session, production_order_id=self.production_order.id,
+            output=ProductionOutputInput(line_number=2, accepted_quantity_milli=300),
+        )
+        self.session.commit()
+        self.assertEqual(self.production_order.completed_quantity, 1)
+        self.assertEqual(self.production_order.status, "completed")
+        with self.assertRaisesRegex(DomainError, "not open"):
+            record_production_output(
+                self.session, production_order_id=self.production_order.id,
+                output=ProductionOutputInput(line_number=3, accepted_quantity_milli=1),
+            )
+
+    def test_rejected_output_requires_reason_and_good_quantity_cannot_exceed_plan(self):
+        with self.assertRaisesRegex(DomainError, "reason"):
+            record_production_output(
+                self.session, production_order_id=self.production_order.id,
+                output=ProductionOutputInput(
+                    line_number=1, accepted_quantity_milli=0,
+                    rejected_quantity_milli=10,
+                ),
+            )
+        self.session.rollback()
+        with self.assertRaisesRegex(DomainError, "exceeds"):
+            record_production_output(
+                self.session, production_order_id=self.production_order.id,
+                output=ProductionOutputInput(line_number=1, accepted_quantity_milli=1001),
             )
         self.session.rollback()
 
