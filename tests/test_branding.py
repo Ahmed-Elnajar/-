@@ -16,7 +16,7 @@ class BrandingFoundationTests(unittest.TestCase):
         self.assertEqual(raw[:4], b"RIFF")
         self.assertEqual(raw[8:12], b"WEBP")
         git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
-        self.assertEqual(git_blob, "e1b38822211a942161eaa707bb03cf16af207119")
+        self.assertEqual(git_blob, "780bef3b06230d3e8c0e4ae6b2b6d27a32b47f39")
         response = brand_logo()
         self.assertIsInstance(response, FileResponse)
         self.assertEqual(Path(response.path), logo)
