@@ -16,7 +16,8 @@ from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
-    PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,\n    ProductionOrder, ProductionMaterialConsumption,
+    PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
+    ProductionOrder, ProductionMaterialConsumption,
 )
 
 
