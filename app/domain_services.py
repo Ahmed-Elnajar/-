@@ -15,7 +15,7 @@ from app.accounting import AccountingError, JournalEntry, JournalLine, build_jou
 from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
-    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
+    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation, ProductionMaterialReturn,
     PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
     ProductionOrder, ProductionMaterialConsumption,
 )
@@ -868,3 +868,75 @@ def issue_material_to_production_order(
     session.add(consumption)
     session.flush()
     return consumption
+
+
+@dataclass(frozen=True)
+class ProductionMaterialReturnInput:
+    line_number: int
+    consumption_id: int
+    quantity_milli: int
+
+
+def return_material_from_production(
+    session: Session, *, production_order_id: int,
+    returned: ProductionMaterialReturnInput, created_by: int | None = None,
+) -> ProductionMaterialReturn:
+    """Return unused issued material to the original warehouse at its issue cost.
+
+    Cumulative returns cannot exceed the originating issue. Caller owns the
+    transaction containing the return document and its stock-in movement.
+    """
+    if isinstance(production_order_id, bool) or not isinstance(production_order_id, int) or production_order_id <= 0:
+        raise DomainError("A valid production order is required")
+    if not isinstance(returned, ProductionMaterialReturnInput):
+        raise DomainError("Invalid production material return")
+    for value, label in (
+        (returned.line_number, "line_number"),
+        (returned.consumption_id, "consumption_id"),
+        (returned.quantity_milli, "quantity_milli"),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise DomainError(f"{label} must be a positive integer")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
+    order = session.get(ProductionOrder, production_order_id)
+    if order is None or order.status not in {"planned", "in_progress", "completed"}:
+        raise DomainError("Production order was not found or cannot accept material returns")
+    consumption = session.get(ProductionMaterialConsumption, returned.consumption_id)
+    if consumption is None or consumption.production_order_id != production_order_id:
+        raise DomainError("The issue line does not belong to this production order")
+    if session.scalar(select(ProductionMaterialReturn.id).where(
+        ProductionMaterialReturn.production_order_id == production_order_id,
+        ProductionMaterialReturn.line_number == returned.line_number,
+    )) is not None:
+        raise DomainError("Production material return line already exists")
+    already_returned = session.scalar(select(func.coalesce(func.sum(
+        ProductionMaterialReturn.quantity_milli
+    ), 0)).where(
+        ProductionMaterialReturn.consumption_id == consumption.id
+    ))
+    remaining = consumption.quantity_milli - int(already_returned or 0)
+    if returned.quantity_milli > remaining:
+        raise DomainError("Returned quantity exceeds the unreturned issued quantity")
+    total_cost = line_cost_piasters(returned.quantity_milli, consumption.unit_cost_piasters)
+    movement = record_stock_movement(
+        session, warehouse_id=consumption.warehouse_id,
+        material_id=consumption.material_id, movement_type="receipt",
+        quantity_milli=returned.quantity_milli,
+        unit_cost_piasters=consumption.unit_cost_piasters,
+        source_type="production_return", source_id=production_order_id,
+        source_line=returned.line_number, created_by=created_by,
+    )
+    record = ProductionMaterialReturn(
+        production_order_id=production_order_id,
+        consumption_id=consumption.id, line_number=returned.line_number,
+        warehouse_id=consumption.warehouse_id, material_id=consumption.material_id,
+        quantity_milli=returned.quantity_milli,
+        unit_cost_piasters=consumption.unit_cost_piasters,
+        total_cost_piasters=total_cost, stock_movement_id=movement.id,
+    )
+    session.add(record)
+    session.flush()
+    return record
