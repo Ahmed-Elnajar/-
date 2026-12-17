@@ -57,3 +57,11 @@ Do not use the current branch for live financial books or opening balances. Trea
 - Posting an issue reduces warehouse on-hand quantity and stores the issued quantity, unit-cost snapshot and extended cost in integer piastres.
 - The unit cost is explicitly supplied by the caller for now. FIFO/weighted-average valuation, automatic valuation-layer selection, material returns, waste/scrap capture and full WIP/general-ledger posting are not implemented yet.
 - Caller must commit or roll back the consumption row and stock movement together; concurrent stock issue protection remains outstanding.
+
+
+## Production material returns
+- Added a production material return document linked to the originating material-consumption line.
+- Returned quantity is posted back into the same warehouse and material at the original issue cost snapshot, with an immutable stock-ledger receipt movement.
+- Cumulative returns are validated against the original issue quantity; cross-order references and duplicate return line numbers are rejected.
+- Tests cover stock restoration, cost reversal amount, over-return rejection and invalid issue references.
+- Returns remain caller-transaction-managed. Waste/scrap capture, work-in-progress accounting and automatic valuation-layer costing are still outstanding.
