@@ -209,8 +209,8 @@ async def save_settings(
         if len(raw) > 3 * 1024 * 1024:
             raise HTTPException(413, "حجم الشعار أكبر من 3 ميجابايت")
         signatures = [
-            (b"\\x89PNG\\r\\n\\x1a\\n", "company-logo.png"),
-            (b"\\xff\\xd8\\xff", "company-logo.jpg"),
+            (b"\x89PNG\r\n\x1a\n", "company-logo.png"),
+            (b"\xff\\xd8\xff", "company-logo.jpg"),
             (b"RIFF", "company-logo.webp"),
         ]
         selected = next((name for sig, name in signatures if raw.startswith(sig)), None)
