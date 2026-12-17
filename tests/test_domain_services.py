@@ -57,7 +57,7 @@ class LedgerServiceTests(unittest.TestCase):
             Account(code="1150", name="Input VAT", account_type="asset"),
             Account(code="5100", name="Materials expense", account_type="expense"),
             BusinessPartner(code="C001", name="Test Customer", partner_type="customer"),
-            BusinessPartner(code="S001", name="Test Supplier", partner_type="supplier"),
+            BusinessPartner(code="S999", name="Test Supplier", partner_type="supplier"),
         ])
         self.session.commit()
 
