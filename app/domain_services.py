@@ -103,10 +103,12 @@ def record_stock_movement(
     allowed = {"receipt", "issue", "adjustment_in", "adjustment_out", "transfer_in", "transfer_out"}
     if movement_type not in allowed:
         raise DomainError("Unsupported stock movement type")
-    if quantity_milli <= 0:
-        raise DomainError("Quantity must be greater than zero")
+    if isinstance(quantity_milli, bool) or not isinstance(quantity_milli, int) or quantity_milli <= 0:
+        raise DomainError("Quantity must be a positive integer in thousandths")
     _nonnegative_int(unit_cost_piasters, "unit_cost_piasters")
-    if not source_type.strip() or source_id <= 0 or source_line <= 0:
+    if (not isinstance(source_type, str) or not source_type.strip()
+            or isinstance(source_id, bool) or not isinstance(source_id, int) or source_id <= 0
+            or isinstance(source_line, bool) or not isinstance(source_line, int) or source_line <= 0):
         raise DomainError("A valid source document and line are required")
     existing = session.scalar(select(StockMovement.id).where(
         StockMovement.source_type == source_type,
@@ -169,3 +171,62 @@ def post_journal_entry(
         ))
     session.flush()
     return record
+
+
+def record_stock_transfer(
+    session: Session, *, from_warehouse_id: int, to_warehouse_id: int,
+    material_id: int, quantity_milli: int, unit_cost_piasters: int,
+    source_type: str, source_id: int, source_line: int = 1,
+    created_by: int | None = None,
+) -> tuple[StockMovement, StockMovement]:
+    """Create a paired transfer-out/transfer-in in the caller's transaction.
+
+    Both ledger rows are added together and must be committed or rolled back by
+    the caller as one transaction. A transfer cannot move stock within the
+    same warehouse or create a negative source balance.
+    """
+    for value, label in (
+        (from_warehouse_id, "from_warehouse_id"),
+        (to_warehouse_id, "to_warehouse_id"),
+        (material_id, "material_id"),
+        (source_id, "source_id"),
+        (source_line, "source_line"),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise DomainError(f"{label} must be a positive integer")
+    if from_warehouse_id == to_warehouse_id:
+        raise DomainError("Source and destination warehouses must differ")
+    if isinstance(quantity_milli, bool) or not isinstance(quantity_milli, int) or quantity_milli <= 0:
+        raise DomainError("Quantity must be a positive integer in thousandths")
+    _nonnegative_int(unit_cost_piasters, "unit_cost_piasters")
+    if not isinstance(source_type, str) or not source_type.strip():
+        raise DomainError("A valid source document is required")
+    if stock_balance_milli(
+        session, warehouse_id=from_warehouse_id, material_id=material_id
+    ) < quantity_milli:
+        raise DomainError("Insufficient stock for this transfer")
+    for movement_type in ("transfer_out", "transfer_in"):
+        exists = session.scalar(select(StockMovement.id).where(
+            StockMovement.source_type == source_type,
+            StockMovement.source_id == source_id,
+            StockMovement.source_line == source_line,
+            StockMovement.movement_type == movement_type,
+        ))
+        if exists is not None:
+            raise DomainError("This source document transfer has already been posted")
+    quantity = Decimal(quantity_milli) / Decimal(1000)
+    outgoing = StockMovement(
+        warehouse_id=from_warehouse_id, material_id=material_id,
+        movement_type="transfer_out", quantity=quantity,
+        unit_cost_piasters=unit_cost_piasters, source_type=source_type,
+        source_id=source_id, source_line=source_line, created_by=created_by,
+    )
+    incoming = StockMovement(
+        warehouse_id=to_warehouse_id, material_id=material_id,
+        movement_type="transfer_in", quantity=quantity,
+        unit_cost_piasters=unit_cost_piasters, source_type=source_type,
+        source_id=source_id, source_line=source_line, created_by=created_by,
+    )
+    session.add_all([outgoing, incoming])
+    session.flush()
+    return outgoing, incoming
