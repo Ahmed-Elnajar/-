@@ -57,7 +57,7 @@ class LedgerServiceTests(unittest.TestCase):
             Account(code="1150", name="Input VAT", account_type="asset"),
             Account(code="5100", name="Materials expense", account_type="expense"),
             BusinessPartner(code="C001", name="Test Customer", partner_type="customer"),
-            BusinessPartner(code="S999", name="Test Supplier", partner_type="supplier"),
+            BusinessPartner(code="S001", name="Test Supplier", partner_type="supplier"),
         ])
         self.session.commit()
 
@@ -233,7 +233,7 @@ class LedgerServiceTests(unittest.TestCase):
         self.session.commit()
         with self.assertRaisesRegex(DomainError, "already exists"):
             post_sales_invoice(self.session, **args)
-        supplier = BusinessPartner(code="S001", name="Test Supplier", partner_type="supplier")
+        supplier = BusinessPartner(code="S999", name="Test Supplier", partner_type="supplier")
         self.session.add(supplier)
         self.session.commit()
         with self.assertRaisesRegex(DomainError, "not a customer"):
