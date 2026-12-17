@@ -49,3 +49,11 @@ Do not use the current branch for live financial books or opening balances. Trea
 - Goods receipt does not create a supplier payable or accounting journal. The supplier's financial invoice remains a separate supplier-bill document, preventing double booking.
 - Tests cover stock quantity changes, receipt-line persistence, duplicate document rejection and inactive-material rejection.
 - This first version does not yet match goods receipts to supplier bills, support partial deliveries/returns, or enforce concurrency-safe stock reservations.
+
+
+## Production material issue foundation
+- Added a production material consumption record linked to a production order, warehouse, material and immutable stock movement.
+- The issue service accepts multiple numbered issue lines per production order, rejects duplicate line numbers, closed/missing production orders, inactive warehouses/materials and insufficient stock.
+- Posting an issue reduces warehouse on-hand quantity and stores the issued quantity, unit-cost snapshot and extended cost in integer piastres.
+- The unit cost is explicitly supplied by the caller for now. FIFO/weighted-average valuation, automatic valuation-layer selection, material returns, waste/scrap capture and full WIP/general-ledger posting are not implemented yet.
+- Caller must commit or roll back the consumption row and stock movement together; concurrent stock issue protection remains outstanding.
