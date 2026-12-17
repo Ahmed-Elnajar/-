@@ -641,3 +641,84 @@ def post_supplier_payment(
     payment.journal_entry_id = journal.id
     session.flush()
     return payment
+
+
+@dataclass(frozen=True)
+class PartnerStatementLine:
+    """One posted document movement in a customer or supplier subledger."""
+    date: object
+    document_type: str
+    document_number: str
+    debit_piasters: int
+    credit_piasters: int
+    balance_piasters: int
+
+
+def _statement_date_key(value):
+    return (value.date() if hasattr(value, "date") else value,)
+
+
+def customer_statement(
+    session: Session, *, customer_id: int,
+    start_date=None, end_date=None,
+) -> list[PartnerStatementLine]:
+    """Return a chronological customer statement; debit increases receivable."""
+    partner = session.get(BusinessPartner, customer_id)
+    if partner is None or partner.partner_type not in {"customer", "both"}:
+        raise DomainError("Customer was not found")
+    invoices = session.scalars(select(SalesInvoice).where(
+        SalesInvoice.customer_id == customer_id, SalesInvoice.status == "posted",
+    )).all()
+    receipts = session.execute(
+        select(CustomerReceipt, ReceiptAllocation)
+        .join(ReceiptAllocation, ReceiptAllocation.receipt_id == CustomerReceipt.id)
+        .where(CustomerReceipt.customer_id == customer_id,
+               CustomerReceipt.journal_entry_id.is_not(None))
+    ).all()
+    events = []
+    for invoice in invoices:
+        if (start_date is None or invoice.invoice_date >= start_date) and (end_date is None or invoice.invoice_date <= end_date):
+            events.append((invoice.invoice_date, 0, invoice.id, "فاتورة مبيعات", invoice.number, invoice.total_piasters, 0))
+    for receipt, allocation in receipts:
+        if (start_date is None or receipt.receipt_date >= start_date) and (end_date is None or receipt.receipt_date <= end_date):
+            events.append((receipt.receipt_date, 1, receipt.id, "سند قبض", receipt.number, 0, allocation.amount_piasters))
+    events.sort(key=lambda row: (row[0], row[1], row[2]))
+    balance = 0
+    result = []
+    for date, _, _, kind, number, debit, credit in events:
+        balance += debit - credit
+        result.append(PartnerStatementLine(date, kind, number, debit, credit, balance))
+    return result
+
+
+def supplier_statement(
+    session: Session, *, supplier_id: int,
+    start_date=None, end_date=None,
+) -> list[PartnerStatementLine]:
+    """Return a chronological supplier statement; credit increases payable."""
+    partner = session.get(BusinessPartner, supplier_id)
+    if partner is None or partner.partner_type not in {"supplier", "both"}:
+        raise DomainError("Supplier was not found")
+    bills = session.scalars(select(SupplierBill).where(
+        SupplierBill.supplier_id == supplier_id, SupplierBill.status == "posted",
+    )).all()
+    payments = session.execute(
+        select(SupplierPayment, SupplierPaymentAllocation)
+        .join(SupplierPaymentAllocation, SupplierPaymentAllocation.payment_id == SupplierPayment.id)
+        .where(SupplierPayment.supplier_id == supplier_id,
+               SupplierPayment.journal_entry_id.is_not(None))
+    ).all()
+    events = []
+    for bill in bills:
+        if (start_date is None or bill.bill_date >= start_date) and (end_date is None or bill.bill_date <= end_date):
+            events.append((bill.bill_date, 0, bill.id, "فاتورة مشتريات", bill.number, 0, bill.total_piasters))
+    for payment, allocation in payments:
+        if (start_date is None or payment.payment_date >= start_date) and (end_date is None or payment.payment_date <= end_date):
+            events.append((payment.payment_date, 1, payment.id, "سند صرف", payment.number, allocation.amount_piasters, 0))
+    events.sort(key=lambda row: (row[0], row[1], row[2]))
+    balance = 0
+    result = []
+    for date, _, _, kind, number, debit, credit in events:
+        balance += credit - debit
+        result.append(PartnerStatementLine(date, kind, number, debit, credit, balance))
+    return result
