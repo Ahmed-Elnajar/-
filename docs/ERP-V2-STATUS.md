@@ -65,3 +65,11 @@ Do not use the current branch for live financial books or opening balances. Trea
 - Cumulative returns are validated against the original issue quantity; cross-order references and duplicate return line numbers are rejected.
 - Tests cover stock restoration, cost reversal amount, over-return rejection and invalid issue references.
 - Returns remain caller-transaction-managed. Waste/scrap capture, work-in-progress accounting and automatic valuation-layer costing are still outstanding.
+
+
+## Production waste capture
+- Added a waste record linked to the originating production material issue.
+- Waste is costed at the original issue cost snapshot and does not create a stock receipt/issue movement because the material was already issued to production.
+- Cumulative material returns plus recorded waste cannot exceed the originating issue quantity; duplicate lines, invalid order links and missing/oversized reasons are rejected.
+- Tests cover cost calculation, unchanged warehouse stock and quantity validation after prior returns.
+- Waste capture is not yet posted to a WIP/production variance general-ledger account; transaction commit/rollback remains caller-managed.
