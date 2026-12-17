@@ -141,6 +141,60 @@ class StockMovement(ERPBase):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("erp_users.id", ondelete="RESTRICT"), nullable=True)
 
 
+class BusinessPartner(ERPBase):
+    """Customer/supplier master shared by sales and purchasing workflows."""
+    __tablename__ = "business_partners"
+    __table_args__ = (
+        CheckConstraint(
+            "partner_type IN ('customer','supplier','both')",
+            name="ck_partner_type_valid",
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(180), index=True)
+    partner_type: Mapped[str] = mapped_column(String(20))
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    tax_number: Mapped[str] = mapped_column(String(60), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class SalesInvoice(ERPBase):
+    __tablename__ = "sales_invoices"
+    __table_args__ = (
+        CheckConstraint("subtotal_piasters > 0", name="ck_sales_subtotal_positive"),
+        CheckConstraint("tax_piasters >= 0", name="ck_sales_tax_nonnegative"),
+        CheckConstraint("total_piasters = subtotal_piasters + tax_piasters", name="ck_sales_total_matches"),
+        UniqueConstraint("journal_entry_id", name="uq_sales_invoice_journal"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("business_partners.id", ondelete="RESTRICT"), index=True)
+    invoice_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    subtotal_piasters: Mapped[int] = mapped_column(Integer)
+    tax_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_piasters: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="posted", nullable=False)
+    journal_entry_id: Mapped[int] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"))
+
+
+class SalesInvoiceLine(ERPBase):
+    __tablename__ = "sales_invoice_lines"
+    __table_args__ = (
+        CheckConstraint("quantity_milli > 0", name="ck_sales_line_quantity_positive"),
+        CheckConstraint("unit_price_piasters >= 0", name="ck_sales_line_price_nonnegative"),
+        CheckConstraint("line_total_piasters >= 0", name="ck_sales_line_total_nonnegative"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("sales_invoices.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(String(250))
+    quantity_milli: Mapped[int] = mapped_column(Integer)
+    unit_price_piasters: Mapped[int] = mapped_column(Integer)
+    line_total_piasters: Mapped[int] = mapped_column(Integer)
+
+
 class Account(ERPBase):
     """Chart-of-accounts master; only active posting accounts accept journal lines."""
     __tablename__ = "accounts"
