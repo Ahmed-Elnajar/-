@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.accounting import AccountingError, JournalEntry, JournalLine, build_journal_entry
 from app.domain_models import (
-    ERPUser, JournalEntryRecord, JournalLineRecord, StockMovement,
+    Account, ERPUser, JournalEntryRecord, JournalLineRecord, StockMovement,
 )
 
 
@@ -161,6 +161,19 @@ def post_journal_entry(
         JournalEntryRecord.entry_number == entry_number
     )) is not None:
         raise DomainError("Journal entry number already exists")
+    account_codes = {line.account_code for line in entry.lines}
+    accounts = session.scalars(
+        select(Account).where(Account.code.in_(account_codes))
+    ).all()
+    account_map = {account.code: account for account in accounts}
+    missing = sorted(account_codes - set(account_map))
+    if missing:
+        raise DomainError(f"Unknown account code(s): {', '.join(missing)}")
+    for code, account in account_map.items():
+        if not account.is_active:
+            raise DomainError(f"Account {code} is inactive")
+        if not account.allow_posting:
+            raise DomainError(f"Account {code} is a header account and cannot receive postings")
     record = JournalEntryRecord(
         entry_number=entry_number, entry_date=entry_date,
         description=description, source_type=source_type, source_id=source_id,
