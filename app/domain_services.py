@@ -380,7 +380,7 @@ def post_customer_receipt(
         isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
     ):
         raise DomainError("created_by must be a positive integer")
-    if payment_method not in {"cash", "bank", "instapay", "cheque"}:
+    if not isinstance(payment_method, str) or payment_method not in {"cash", "bank", "instapay", "cheque"}:
         raise DomainError("Unsupported receipt payment method")
     if not isinstance(reference, str):
         raise DomainError("Receipt reference must be text")
