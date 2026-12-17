@@ -5,11 +5,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import Account, BusinessPartner, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, SalesInvoiceLine
+from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
-    SalesLineInput, post_sales_invoice,
+    SalesLineInput, post_sales_invoice, post_customer_receipt,
+    invoice_outstanding_piasters,
 )
 
 
@@ -47,7 +48,8 @@ class LedgerServiceTests(unittest.TestCase):
         self.material = Material(code="MAT1", name="Banner", material_type="banner", base_unit="m2")
         self.session.add_all([
             self.warehouse, self.material,
-            Account(code="1110", name="Cash", account_type="asset"),
+            Account(code="1110", name="Receivables", account_type="asset"),
+            Account(code="1120", name="Bank", account_type="asset"),
             Account(code="4110", name="Sales", account_type="revenue"),
             Account(code="2140", name="VAT payable", account_type="liability"),
             BusinessPartner(code="C001", name="Test Customer", partner_type="customer"),
@@ -244,6 +246,99 @@ class LedgerServiceTests(unittest.TestCase):
                 lines=[SalesLineInput("طباعة", 1000, 1000)],
                 receivable_account="1110", revenue_account="4110",
                 tax_piasters=100,
+            )
+        self.session.rollback()
+
+
+
+    def _make_invoice(self, number="INV-REC", total_price=10000):
+        customer = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "C001"))
+        return post_sales_invoice(
+            self.session, invoice_number=number, customer_id=customer.id,
+            invoice_date=datetime.now(timezone.utc),
+            lines=[SalesLineInput("طباعة", 1000, total_price)],
+            receivable_account="1110", revenue_account="4110",
+        )
+
+    def test_customer_receipt_partial_then_full_payment(self):
+        invoice = self._make_invoice()
+        self.session.commit()
+        self.assertEqual(invoice_outstanding_piasters(self.session, invoice_id=invoice.id), 10000)
+        customer = self.session.get(BusinessPartner, invoice.customer_id)
+        receipt1 = post_customer_receipt(
+            self.session, receipt_number="RC-001", customer_id=customer.id,
+            receipt_date=datetime.now(timezone.utc),
+            allocations=[(invoice.id, 4000)],
+            cash_or_bank_account="1120", receivable_account="1110",
+            payment_method="bank", reference="DEP-1",
+        )
+        self.session.commit()
+        self.assertEqual(receipt1.amount_piasters, 4000)
+        self.assertEqual(invoice_outstanding_piasters(self.session, invoice_id=invoice.id), 6000)
+        receipt2 = post_customer_receipt(
+            self.session, receipt_number="RC-002", customer_id=customer.id,
+            receipt_date=datetime.now(timezone.utc),
+            allocations=[(invoice.id, 6000)],
+            cash_or_bank_account="1120", receivable_account="1110",
+        )
+        self.session.commit()
+        self.assertEqual(invoice_outstanding_piasters(self.session, invoice_id=invoice.id), 0)
+        journal = self.session.get(JournalEntryRecord, receipt2.journal_entry_id)
+        lines = self.session.scalars(
+            select(JournalLineRecord).where(JournalLineRecord.journal_entry_id == journal.id)
+        ).all()
+        self.assertEqual(sum(x.debit_piasters for x in lines), 6000)
+        self.assertEqual(sum(x.credit_piasters for x in lines), 6000)
+
+    def test_receipt_rejects_overpayment_duplicate_allocation_and_wrong_customer(self):
+        invoice = self._make_invoice("INV-REC-2", 5000)
+        self.session.commit()
+        customer = self.session.get(BusinessPartner, invoice.customer_id)
+        with self.assertRaisesRegex(DomainError, "exceeds"):
+            post_customer_receipt(
+                self.session, receipt_number="RC-OVER", customer_id=customer.id,
+                receipt_date=datetime.now(timezone.utc),
+                allocations=[(invoice.id, 5001)],
+                cash_or_bank_account="1120", receivable_account="1110",
+            )
+        self.session.rollback()
+        with self.assertRaisesRegex(DomainError, "once per receipt"):
+            post_customer_receipt(
+                self.session, receipt_number="RC-DUP-LINE", customer_id=customer.id,
+                receipt_date=datetime.now(timezone.utc),
+                allocations=[(invoice.id, 1000), (invoice.id, 1000)],
+                cash_or_bank_account="1120", receivable_account="1110",
+            )
+        self.session.rollback()
+        other = BusinessPartner(code="C002", name="Other Customer", partner_type="customer")
+        self.session.add(other)
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "different customer"):
+            post_customer_receipt(
+                self.session, receipt_number="RC-WRONG", customer_id=other.id,
+                receipt_date=datetime.now(timezone.utc),
+                allocations=[(invoice.id, 1000)],
+                cash_or_bank_account="1120", receivable_account="1110",
+            )
+        self.session.rollback()
+
+    def test_receipt_requires_allocations_and_supported_payment_method(self):
+        invoice = self._make_invoice("INV-REC-3", 1000)
+        self.session.commit()
+        customer = self.session.get(BusinessPartner, invoice.customer_id)
+        with self.assertRaisesRegex(DomainError, "At least one"):
+            post_customer_receipt(
+                self.session, receipt_number="RC-EMPTY", customer_id=customer.id,
+                receipt_date=datetime.now(timezone.utc), allocations=[],
+                cash_or_bank_account="1120", receivable_account="1110",
+            )
+        with self.assertRaisesRegex(DomainError, "Unsupported"):
+            post_customer_receipt(
+                self.session, receipt_number="RC-METHOD", customer_id=customer.id,
+                receipt_date=datetime.now(timezone.utc),
+                allocations=[(invoice.id, 1000)],
+                cash_or_bank_account="1120", receivable_account="1110",
+                payment_method="crypto",
             )
         self.session.rollback()
 
