@@ -4,11 +4,11 @@
 - Monetary primitives: integer EGP piastres, Decimal conversion and balanced journal validation.
 - Extensible SQLAlchemy domain tables for users, warehouses, materials, machines, services, machine/material compatibility, work orders, production orders, stock movements, chart of accounts, journal headers/lines and audit events.
 - Domain services for immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence with active/postable account validation, and sales invoice posting with integer-piastre line totals, optional tax liability and an automatically balanced receivable/revenue journal.
-- Unit tests for monetary conversion, journal balance, schema constraints, stock ledger behaviour and costing arithmetic.
+- Unit tests for monetary conversion, journal balance, schema constraints, stock ledger behaviour, costing arithmetic, customer receipts, supplier bills/payments and partner statements.
 - GitHub Actions workflow definition for the unit-test suite.
 
 ## Not production-ready
-The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, customer/supplier statements, cash receipt/payment workflows, purchase posting, accounting-period close, costing method policy (FIFO/weighted average), configurable tax rules, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2. Sales invoice posting, customer receipt posting, supplier bill posting and allocated supplier payments are implemented as tested domain services but are not yet exposed through the Arabic UI. Receipts and supplier payments support partial or full allocation to posted invoices/bills for one customer/supplier, with overpayment and cross-party allocation rejected. Supplier bills support a separate input-tax account when tax is applied. Unallocated customer advances are not yet supported.
+The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, Arabic UI integration, accounting-period close, costing method policy (FIFO/weighted average), configurable tax rules, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2. Sales invoice posting, customer receipt posting, supplier bill posting and allocated supplier payments are implemented as tested domain services but are not yet exposed through the Arabic UI. Receipts and supplier payments support partial or full allocation to posted invoices/bills for one customer/supplier, with overpayment and cross-party allocation rejected. Supplier bills support a separate input-tax account when tax is applied. Unallocated customer advances are not yet supported.
 
 The stock ledger service assumes a caller-managed transaction. The transfer service writes paired transfer-out/transfer-in rows in that transaction; callers must commit or roll back the transaction as a unit. Concurrency-safe stock reservation/locking and database-level transfer-pair enforcement remain unimplemented. Production costing is a calculation foundation, not a full routing/work-center costing engine.
 
@@ -16,7 +16,7 @@ The stock ledger service assumes a caller-managed transaction. The transfer serv
 1. Run all tests in CI and retain successful run evidence.
 2. Add migration scripts and verify upgrade from a copy of the legacy database.
 3. Implement login, password hashing, role/permission checks, CSRF protection for browser forms, and audit logging.
-4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions. Sales invoices, customer receipts, supplier bills and supplier payments now have tested domain-service foundations; UI integration, customer/supplier statements and customer advances remain outstanding.
+4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions. Sales invoices, customer receipts, supplier bills and supplier payments now have tested domain-service foundations; UI integration, customer advances and UI/report integration remain outstanding. Chronological customer and supplier statement domain helpers have now been added and tested; opening balances and brought-forward balances are not yet supported.
 5. Add account master and validate posted journal lines against active accounts.
 6. Add stock valuation policy, returns, adjustments, transfers and period-end reconciliation.
 7. Add Arabic reports: trial balance, income statement, balance sheet, cash flow, customer/supplier statements, inventory valuation and job profitability.
@@ -34,3 +34,10 @@ Do not use the current branch for live financial books or opening balances. Trea
 - Added visible ownership/development notice: "حقوق الحفظ والتطوير محفوظة لشركة رؤية براند" and technical administration contact "م. أحمد النجار — 01062167763".
 - Tenant logo and contact details are stored in the local app data directory and displayed in the application header. The default Roya Brand identity remains the program attribution.
 - This is an initial branding/settings implementation only. Printing the tenant logo on every invoice/report, role-protected settings, and a formal commercial license/ownership agreement are not yet implemented.
+
+
+## Partner statements foundation
+- Added chronological customer statement helper: posted sales invoices increase the receivable balance; posted receipt allocations reduce it.
+- Added chronological supplier statement helper: posted supplier bills increase payable; posted payment allocations reduce it.
+- Both helpers support optional inclusive date bounds and exclude unposted receipts/payments.
+- These are domain helpers only. They do not yet include opening balances, unallocated advances/credits, brought-forward balance calculation for a date-filtered view, or Arabic UI/report export.
