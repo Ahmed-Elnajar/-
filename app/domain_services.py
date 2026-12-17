@@ -16,6 +16,7 @@ from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
+    PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
 )
 
 
@@ -722,3 +723,81 @@ def supplier_statement(
         balance += credit - debit
         result.append(PartnerStatementLine(date, kind, number, debit, credit, balance))
     return result
+
+
+@dataclass(frozen=True)
+class PurchaseReceiptLineInput:
+    material_id: int
+    quantity_milli: int
+    unit_cost_piasters: int
+
+
+def post_purchase_receipt(
+    session: Session, *, receipt_number: str, supplier_id: int,
+    warehouse_id: int, receipt_date, lines: list[PurchaseReceiptLineInput],
+    created_by: int | None = None,
+) -> PurchaseReceipt:
+    """Post physical stock receipt only; supplier bill/AP posting is a separate document.
+
+    The caller must commit or roll back the header, lines and stock ledger rows
+    together. No accounts-payable journal is created by a goods-received note.
+    """
+    if not isinstance(receipt_number, str) or not receipt_number.strip():
+        raise DomainError("Purchase receipt number is required")
+    if isinstance(supplier_id, bool) or not isinstance(supplier_id, int) or supplier_id <= 0:
+        raise DomainError("A valid supplier is required")
+    if isinstance(warehouse_id, bool) or not isinstance(warehouse_id, int) or warehouse_id <= 0:
+        raise DomainError("A valid warehouse is required")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
+    if not lines:
+        raise DomainError("A purchase receipt requires at least one line")
+    supplier = session.get(BusinessPartner, supplier_id)
+    if supplier is None or not supplier.is_active or supplier.partner_type not in {"supplier", "both"}:
+        raise DomainError("Supplier does not exist, is inactive, or is not a supplier")
+    warehouse = session.get(Warehouse, warehouse_id)
+    if warehouse is None or not warehouse.is_active:
+        raise DomainError("Warehouse does not exist or is inactive")
+    if session.scalar(select(PurchaseReceipt.id).where(
+        PurchaseReceipt.number == receipt_number.strip()
+    )) is not None:
+        raise DomainError("Purchase receipt number already exists")
+    normalized = []
+    for line in lines:
+        if not isinstance(line, PurchaseReceiptLineInput):
+            raise DomainError("Invalid purchase receipt line")
+        _nonnegative_int(line.material_id, "material_id")
+        if line.material_id == 0:
+            raise DomainError("material_id must be positive")
+        if isinstance(line.quantity_milli, bool) or not isinstance(line.quantity_milli, int) or line.quantity_milli <= 0:
+            raise DomainError("Receipt quantity must be a positive integer in thousandths")
+        _nonnegative_int(line.unit_cost_piasters, "unit_cost_piasters")
+        material = session.get(Material, line.material_id)
+        if material is None or not material.is_active:
+            raise DomainError("Material does not exist or is inactive")
+        normalized.append(line)
+    receipt = PurchaseReceipt(
+        number=receipt_number.strip(), supplier_id=supplier_id,
+        warehouse_id=warehouse_id, receipt_date=receipt_date,
+        created_by=created_by, status="posted",
+    )
+    session.add(receipt)
+    session.flush()
+    for line_number, line in enumerate(normalized, start=1):
+        movement = record_stock_movement(
+            session, warehouse_id=warehouse_id, material_id=line.material_id,
+            movement_type="receipt", quantity_milli=line.quantity_milli,
+            unit_cost_piasters=line.unit_cost_piasters,
+            source_type="purchase_receipt", source_id=receipt.id,
+            source_line=line_number, created_by=created_by,
+        )
+        session.add(PurchaseReceiptLine(
+            receipt_id=receipt.id, line_number=line_number,
+            material_id=line.material_id, quantity_milli=line.quantity_milli,
+            unit_cost_piasters=line.unit_cost_piasters,
+            stock_movement_id=movement.id,
+        ))
+    session.flush()
+    return receipt
