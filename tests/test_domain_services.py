@@ -167,7 +167,7 @@ class LedgerServiceTests(unittest.TestCase):
                 lines=[JournalLine("9999", debit_piasters=100),
                        JournalLine("4110", credit_piasters=100)],
             )
-        inactive = Account(code="1120", name="Closed cash", account_type="asset", is_active=False)
+        inactive = Account(code="1130", name="Closed cash", account_type="asset", is_active=False)
         header = Account(code="4000", name="Revenue group", account_type="revenue", allow_posting=False)
         self.session.add_all([inactive, header])
         self.session.commit()
@@ -175,7 +175,7 @@ class LedgerServiceTests(unittest.TestCase):
             post_journal_entry(
                 self.session, entry_number="JV-INACTIVE", description="Inactive account",
                 entry_date=datetime.now(timezone.utc),
-                lines=[JournalLine("1120", debit_piasters=100),
+                lines=[JournalLine("1130", debit_piasters=100),
                        JournalLine("4110", credit_piasters=100)],
             )
         with self.assertRaisesRegex(DomainError, "header account"):
