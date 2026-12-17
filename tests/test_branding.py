@@ -19,7 +19,7 @@ class BrandingFoundationTests(unittest.TestCase):
         self.assertEqual(Path(response.path), logo)
 
     def test_company_settings_routes_are_registered(self):
-        paths = {(route.path, tuple(sorted(route.methods or []))) for route in app.routes}
+        paths = {(route.path, tuple(sorted(route.methods or []))) for route in app.routes if hasattr(route, "methods")}
         self.assertIn(("/settings", ("GET",)), paths)
         self.assertIn(("/settings", ("POST",)), paths)
         self.assertIn(("/brand/logo", ("GET",)), paths)
