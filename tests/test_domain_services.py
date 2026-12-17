@@ -5,14 +5,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation
+from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation, PurchaseReceiptLine, PurchaseReceipt
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
     SalesLineInput, post_sales_invoice, post_customer_receipt,
     invoice_outstanding_piasters, SupplierBillLineInput, post_supplier_bill,
     post_supplier_payment, supplier_bill_outstanding_piasters,
-    customer_statement, supplier_statement,
+    customer_statement, supplier_statement, PurchaseReceiptLineInput, post_purchase_receipt,
 )
 
 
@@ -477,6 +477,44 @@ class LedgerServiceTests(unittest.TestCase):
             supplier_statement(self.session, supplier_id=customer.id)
         with self.assertRaisesRegex(DomainError, "Customer"):
             customer_statement(self.session, customer_id=supplier.id)
+
+
+    def test_purchase_receipt_posts_stock_without_posting_supplier_bill(self):
+        supplier = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "S001"))
+        receipt = post_purchase_receipt(
+            self.session, receipt_number="GRN-001", supplier_id=supplier.id,
+            warehouse_id=self.warehouse.id, receipt_date=datetime.now(timezone.utc),
+            lines=[PurchaseReceiptLineInput(self.material.id, 2750, 420)],
+        )
+        self.session.commit()
+        self.assertEqual(stock_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id
+        ), 2750)
+        rows = self.session.scalars(
+            select(PurchaseReceiptLine).where(PurchaseReceiptLine.receipt_id == receipt.id)
+        ).all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].unit_cost_piasters, 420)
+        self.assertEqual(receipt.status, "posted")
+        self.assertIsNone(getattr(receipt, "journal_entry_id", None))
+
+    def test_purchase_receipt_rejects_duplicate_number_and_inactive_material(self):
+        supplier = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "S001"))
+        args = dict(
+            supplier_id=supplier.id, warehouse_id=self.warehouse.id,
+            receipt_date=datetime.now(timezone.utc),
+            lines=[PurchaseReceiptLineInput(self.material.id, 1000, 100)],
+        )
+        post_purchase_receipt(self.session, receipt_number="GRN-DUP", **args)
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "already exists"):
+            post_purchase_receipt(self.session, receipt_number="GRN-DUP", **args)
+        self.session.rollback()
+        self.material.is_active = False
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "inactive"):
+            post_purchase_receipt(self.session, receipt_number="GRN-INACTIVE", **args)
+        self.session.rollback()
 
 
 if __name__ == "__main__":
