@@ -521,23 +521,34 @@ def post_supplier_bill(
     )
     session.add(bill)
     session.flush()
-    journal_lines = []
+    debit_totals: dict[str, int] = {}
+    debit_descriptions: dict[str, list[str]] = {}
     for index, line in enumerate(normalized, start=1):
+        account_code = line.debit_account_code.strip()
         session.add(SupplierBillLine(
             bill_id=bill.id, line_number=index,
             description=line.description.strip(),
-            debit_account_code=line.debit_account_code.strip(),
+            debit_account_code=account_code,
             line_total_piasters=line.line_total_piasters,
         ))
-        journal_lines.append(JournalLine(
-            line.debit_account_code.strip(), debit_piasters=line.line_total_piasters,
-            description=f"{line.description.strip()} - فاتورة مورد {bill.number}",
-        ))
+        debit_totals[account_code] = debit_totals.get(account_code, 0) + line.line_total_piasters
+        debit_descriptions.setdefault(account_code, []).append(line.description.strip())
+    journal_lines = [
+        JournalLine(
+            account_code, debit_piasters=amount,
+            description=f"{' + '.join(debit_descriptions[account_code])} - فاتورة مورد {bill.number}",
+        )
+        for account_code, amount in debit_totals.items()
+    ]
     if tax_piasters:
+        if input_tax_account in debit_totals or input_tax_account == payable_account:
+            raise DomainError("Input tax, bill debit and payable accounts must be distinct")
         journal_lines.append(JournalLine(
             input_tax_account, debit_piasters=tax_piasters,
             description=f"ضريبة مدخلات - فاتورة مورد {bill.number}",
         ))
+    if payable_account in debit_totals:
+        raise DomainError("Payable account must be different from supplier bill debit accounts")
     journal_lines.append(JournalLine(
         payable_account, credit_piasters=subtotal + tax_piasters,
         description=f"مستحق للمورد - فاتورة {bill.number}",
