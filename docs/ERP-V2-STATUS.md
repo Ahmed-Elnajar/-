@@ -3,7 +3,7 @@
 ## Implemented foundation
 - Monetary primitives: integer EGP piastres, Decimal conversion and balanced journal validation.
 - Extensible SQLAlchemy domain tables for users, warehouses, materials, machines, services, machine/material compatibility, work orders, production orders, stock movements, chart of accounts, journal headers/lines and audit events.
-- Domain services for immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence with active/postable account validation, and sales invoice posting with integer-piastre line totals, optional tax liability and an automatically balanced receivable/revenue journal.
+- Domain services for physical purchase receipts into warehouse stock, immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence with active/postable account validation, and sales invoice posting with integer-piastre line totals, optional tax liability and an automatically balanced receivable/revenue journal.
 - Unit tests for monetary conversion, journal balance, schema constraints, stock ledger behaviour, costing arithmetic, customer receipts, supplier bills/payments and partner statements.
 - GitHub Actions workflow definition for the unit-test suite.
 
@@ -16,7 +16,7 @@ The stock ledger service assumes a caller-managed transaction. The transfer serv
 1. Run all tests in CI and retain successful run evidence.
 2. Add migration scripts and verify upgrade from a copy of the legacy database.
 3. Implement login, password hashing, role/permission checks, CSRF protection for browser forms, and audit logging.
-4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions. Sales invoices, customer receipts, supplier bills and supplier payments now have tested domain-service foundations; UI integration, customer advances and UI/report integration remain outstanding. Chronological customer and supplier statement domain helpers have now been added and tested; opening balances and brought-forward balances are not yet supported.
+4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions. Sales invoices, customer receipts, supplier bills and supplier payments now have tested domain-service foundations; UI integration, customer advances and report export remain outstanding. Chronological customer and supplier statement domain helpers have now been added and tested; opening balances and brought-forward balances are not yet supported.
 5. Add account master and validate posted journal lines against active accounts.
 6. Add stock valuation policy, returns, adjustments, transfers and period-end reconciliation.
 7. Add Arabic reports: trial balance, income statement, balance sheet, cash flow, customer/supplier statements, inventory valuation and job profitability.
@@ -41,3 +41,11 @@ Do not use the current branch for live financial books or opening balances. Trea
 - Added chronological supplier statement helper: posted supplier bills increase payable; posted payment allocations reduce it.
 - Both helpers support optional inclusive date bounds and exclude unposted receipts/payments.
 - These are domain helpers only. They do not yet include opening balances, unallocated advances/credits, brought-forward balance calculation for a date-filtered view, or Arabic UI/report export.
+
+
+## Physical purchasing and goods receipt
+- Added a distinct purchase goods-received note (GRN) with supplier, destination warehouse, receipt date and numbered material lines.
+- Posting a goods receipt creates matching immutable stock-ledger receipt movements in the same caller-managed transaction.
+- Goods receipt does not create a supplier payable or accounting journal. The supplier's financial invoice remains a separate supplier-bill document, preventing double booking.
+- Tests cover stock quantity changes, receipt-line persistence, duplicate document rejection and inactive-material rejection.
+- This first version does not yet match goods receipts to supplier bills, support partial deliveries/returns, or enforce concurrency-safe stock reservations.
