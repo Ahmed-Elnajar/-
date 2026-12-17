@@ -15,6 +15,7 @@ from app.accounting import AccountingError, JournalEntry, JournalLine, build_jou
 from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
+    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
 )
 
 
@@ -444,3 +445,188 @@ def post_customer_receipt(
     receipt.journal_entry_id = journal.id
     session.flush()
     return receipt
+
+
+
+@dataclass(frozen=True)
+class SupplierBillLineInput:
+    description: str
+    debit_account_code: str
+    line_total_piasters: int
+
+
+def supplier_bill_outstanding_piasters(session: Session, *, bill_id: int) -> int:
+    bill = session.get(SupplierBill, bill_id)
+    if bill is None or bill.status != "posted":
+        raise DomainError("Posted supplier bill was not found")
+    allocated = session.scalar(
+        select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_piasters), 0))
+        .join(SupplierPayment, SupplierPaymentAllocation.payment_id == SupplierPayment.id)
+        .where(
+            SupplierPaymentAllocation.bill_id == bill_id,
+            SupplierPayment.journal_entry_id.is_not(None),
+        )
+    )
+    return bill.total_piasters - int(allocated or 0)
+
+
+def post_supplier_bill(
+    session: Session, *, bill_number: str, supplier_id: int, bill_date,
+    lines: list[SupplierBillLineInput], payable_account: str,
+    input_tax_account: str | None = None, tax_piasters: int = 0,
+    due_date=None, created_by: int | None = None,
+) -> SupplierBill:
+    """Post supplier bill to specified expense/asset debit accounts and AP credit.
+
+    This records the financial bill. It does not receive stock quantities; the
+    separate purchase-receipt workflow must be implemented before inventory
+    quantities can be posted from a supplier bill.
+    """
+    if not isinstance(bill_number, str) or not bill_number.strip():
+        raise DomainError("Supplier bill number is required")
+    if isinstance(supplier_id, bool) or not isinstance(supplier_id, int) or supplier_id <= 0:
+        raise DomainError("A valid supplier is required")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
+    _nonnegative_int(tax_piasters, "tax_piasters")
+    if not lines:
+        raise DomainError("A supplier bill requires at least one line")
+    supplier = session.get(BusinessPartner, supplier_id)
+    if supplier is None or not supplier.is_active or supplier.partner_type not in {"supplier", "both"}:
+        raise DomainError("Supplier does not exist, is inactive, or is not a supplier")
+    if session.scalar(select(SupplierBill.id).where(
+        SupplierBill.number == bill_number.strip()
+    )) is not None:
+        raise DomainError("Supplier bill number already exists")
+    subtotal = 0
+    normalized: list[SupplierBillLineInput] = []
+    for line in lines:
+        if not isinstance(line.description, str) or not line.description.strip():
+            raise DomainError("Every supplier bill line requires a description")
+        if not isinstance(line.debit_account_code, str) or not line.debit_account_code.strip():
+            raise DomainError("Every supplier bill line requires a debit account")
+        _nonnegative_int(line.line_total_piasters, "line_total_piasters")
+        subtotal += line.line_total_piasters
+        normalized.append(line)
+    if subtotal <= 0:
+        raise DomainError("Supplier bill subtotal must be greater than zero")
+    if tax_piasters and not input_tax_account:
+        raise DomainError("An input tax account is required when supplier tax is non-zero")
+    bill = SupplierBill(
+        number=bill_number.strip(), supplier_id=supplier_id, bill_date=bill_date,
+        due_date=due_date, subtotal_piasters=subtotal, tax_piasters=tax_piasters,
+        total_piasters=subtotal + tax_piasters, status="posted",
+    )
+    session.add(bill)
+    session.flush()
+    journal_lines = []
+    for index, line in enumerate(normalized, start=1):
+        session.add(SupplierBillLine(
+            bill_id=bill.id, line_number=index,
+            description=line.description.strip(),
+            debit_account_code=line.debit_account_code.strip(),
+            line_total_piasters=line.line_total_piasters,
+        ))
+        journal_lines.append(JournalLine(
+            line.debit_account_code.strip(), debit_piasters=line.line_total_piasters,
+            description=f"{line.description.strip()} - فاتورة مورد {bill.number}",
+        ))
+    if tax_piasters:
+        journal_lines.append(JournalLine(
+            input_tax_account, debit_piasters=tax_piasters,
+            description=f"ضريبة مدخلات - فاتورة مورد {bill.number}",
+        ))
+    journal_lines.append(JournalLine(
+        payable_account, credit_piasters=subtotal + tax_piasters,
+        description=f"مستحق للمورد - فاتورة {bill.number}",
+    ))
+    journal = post_journal_entry(
+        session, entry_number=f"PB-{bill.number}",
+        description=f"ترحيل فاتورة مشتريات {bill.number}",
+        entry_date=bill_date, lines=journal_lines,
+        created_by=created_by, source_type="supplier_bill", source_id=bill.id,
+    )
+    bill.journal_entry_id = journal.id
+    session.flush()
+    return bill
+
+
+def post_supplier_payment(
+    session: Session, *, payment_number: str, supplier_id: int,
+    payment_date, allocations: list[tuple[int, int]],
+    payable_account: str, cash_or_bank_account: str,
+    payment_method: str = "cash", reference: str = "",
+    created_by: int | None = None,
+) -> SupplierPayment:
+    """Post a supplier payment allocated to one or more bills for that supplier."""
+    if not isinstance(payment_number, str) or not payment_number.strip():
+        raise DomainError("Supplier payment number is required")
+    if isinstance(supplier_id, bool) or not isinstance(supplier_id, int) or supplier_id <= 0:
+        raise DomainError("A valid supplier is required")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
+    if not isinstance(payment_method, str) or payment_method not in {"cash", "bank", "instapay", "cheque"}:
+        raise DomainError("Unsupported payment method")
+    if not isinstance(reference, str):
+        raise DomainError("Payment reference must be text")
+    if not allocations:
+        raise DomainError("At least one supplier bill allocation is required")
+    supplier = session.get(BusinessPartner, supplier_id)
+    if supplier is None or not supplier.is_active or supplier.partner_type not in {"supplier", "both"}:
+        raise DomainError("Supplier does not exist, is inactive, or is not a supplier")
+    if session.scalar(select(SupplierPayment.id).where(
+        SupplierPayment.number == payment_number.strip()
+    )) is not None:
+        raise DomainError("Supplier payment number already exists")
+    seen: set[int] = set()
+    total = 0
+    normalized: list[tuple[SupplierBill, int]] = []
+    for bill_id, amount in allocations:
+        if isinstance(bill_id, bool) or not isinstance(bill_id, int) or bill_id <= 0:
+            raise DomainError("Supplier bill id must be a positive integer")
+        if bill_id in seen:
+            raise DomainError("A supplier bill can only be allocated once per payment")
+        seen.add(bill_id)
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise DomainError("Payment allocation must be a positive integer in piastres")
+        bill = session.get(SupplierBill, bill_id)
+        if bill is None or bill.status != "posted":
+            raise DomainError("Allocated supplier bill does not exist or is not posted")
+        if bill.supplier_id != supplier_id:
+            raise DomainError("Supplier bill belongs to a different supplier")
+        outstanding = supplier_bill_outstanding_piasters(session, bill_id=bill_id)
+        if amount > outstanding:
+            raise DomainError("Payment allocation exceeds supplier bill outstanding balance")
+        normalized.append((bill, amount))
+        total += amount
+    payment = SupplierPayment(
+        number=payment_number.strip(), supplier_id=supplier_id,
+        payment_date=payment_date, amount_piasters=total,
+        payment_method=payment_method, reference=reference.strip(),
+    )
+    session.add(payment)
+    session.flush()
+    for bill, amount in normalized:
+        session.add(SupplierPaymentAllocation(
+            payment_id=payment.id, bill_id=bill.id, amount_piasters=amount,
+        ))
+    journal = post_journal_entry(
+        session, entry_number=f"SP-{payment.number}",
+        description=f"سداد للمورد - سند صرف {payment.number}",
+        entry_date=payment_date,
+        lines=[
+            JournalLine(payable_account, debit_piasters=total,
+                        description=f"تخفيض مديونية المورد"),
+            JournalLine(cash_or_bank_account, credit_piasters=total,
+                        description=f"سداد {payment_method}"),
+        ],
+        created_by=created_by, source_type="supplier_payment",
+        source_id=payment.id,
+    )
+    payment.journal_entry_id = journal.id
+    session.flush()
+    return payment
