@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation, PurchaseReceiptLine, PurchaseReceipt
+from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation, PurchaseReceiptLine, PurchaseReceipt, ProductionOrder, ProductionMaterialConsumption, WorkOrder, Service
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
@@ -13,6 +13,7 @@ from app.domain_services import (
     invoice_outstanding_piasters, SupplierBillLineInput, post_supplier_bill,
     post_supplier_payment, supplier_bill_outstanding_piasters,
     customer_statement, supplier_statement, PurchaseReceiptLineInput, post_purchase_receipt,
+    ProductionMaterialIssueInput, issue_material_to_production_order,
 )
 
 
@@ -47,9 +48,11 @@ class LedgerServiceTests(unittest.TestCase):
         ERPBase.metadata.create_all(self.engine)
         self.session = Session(self.engine)
         self.warehouse = Warehouse(code="WH1", name="Main")
+        self.service = Service(code="PRINT", name="Printing", pricing_unit="m2")
+        self.work_order = WorkOrder(number="WO-TEST", customer_id=1, description="Test job", quantity=1, agreed_total_piasters=1000)
         self.material = Material(code="MAT1", name="Banner", material_type="banner", base_unit="m2")
         self.session.add_all([
-            self.warehouse, self.material,
+            self.warehouse, self.material, self.service, self.work_order,
             Account(code="1110", name="Receivables", account_type="asset"),
             Account(code="1120", name="Bank", account_type="asset"),
             Account(code="4110", name="Sales", account_type="revenue"),
@@ -60,6 +63,9 @@ class LedgerServiceTests(unittest.TestCase):
             BusinessPartner(code="C001", name="Test Customer", partner_type="customer"),
             BusinessPartner(code="S001", name="Test Supplier", partner_type="supplier"),
         ])
+        self.session.flush()
+        self.production_order = ProductionOrder(number="PO-TEST", work_order_id=self.work_order.id, service_id=self.service.id, planned_quantity=1, completed_quantity=0, status="planned")
+        self.session.add(self.production_order)
         self.session.commit()
 
     def tearDown(self):
@@ -514,6 +520,62 @@ class LedgerServiceTests(unittest.TestCase):
         self.session.commit()
         with self.assertRaisesRegex(DomainError, "inactive"):
             post_purchase_receipt(self.session, receipt_number="GRN-INACTIVE", **args)
+        self.session.rollback()
+
+
+    def test_production_material_issue_reduces_stock_and_records_cost(self):
+        record_stock_movement(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id,
+            movement_type="receipt", quantity_milli=5000, unit_cost_piasters=200,
+            source_type="purchase", source_id=900,
+        )
+        self.session.commit()
+        consumption = issue_material_to_production_order(
+            self.session, production_order_id=self.production_order.id,
+            issue=ProductionMaterialIssueInput(
+                line_number=1, warehouse_id=self.warehouse.id,
+                material_id=self.material.id, quantity_milli=1500,
+                unit_cost_piasters=200,
+            ),
+        )
+        self.session.commit()
+        self.assertEqual(stock_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id
+        ), 3500)
+        self.assertEqual(consumption.total_cost_piasters, 300)
+        self.assertEqual(consumption.quantity_milli, 1500)
+        self.assertGreater(consumption.stock_movement_id, 0)
+
+    def test_production_issue_rejects_duplicate_line_and_insufficient_stock(self):
+        record_stock_movement(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id,
+            movement_type="receipt", quantity_milli=1000, unit_cost_piasters=100,
+            source_type="purchase", source_id=901,
+        )
+        self.session.commit()
+        issue = ProductionMaterialIssueInput(
+            line_number=1, warehouse_id=self.warehouse.id,
+            material_id=self.material.id, quantity_milli=500,
+            unit_cost_piasters=100,
+        )
+        issue_material_to_production_order(
+            self.session, production_order_id=self.production_order.id, issue=issue,
+        )
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "already exists"):
+            issue_material_to_production_order(
+                self.session, production_order_id=self.production_order.id, issue=issue,
+            )
+        self.session.rollback()
+        with self.assertRaisesRegex(DomainError, "Insufficient stock"):
+            issue_material_to_production_order(
+                self.session, production_order_id=self.production_order.id,
+                issue=ProductionMaterialIssueInput(
+                    line_number=2, warehouse_id=self.warehouse.id,
+                    material_id=self.material.id, quantity_milli=1000,
+                    unit_cost_piasters=100,
+                ),
+            )
         self.session.rollback()
 
 
