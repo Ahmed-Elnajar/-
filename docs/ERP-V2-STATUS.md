@@ -1,0 +1,28 @@
+# ERP v2 — engineering status and acceptance boundary
+
+## Implemented foundation
+- Monetary primitives: integer EGP piastres, Decimal conversion and balanced journal validation.
+- Extensible SQLAlchemy domain tables for users, warehouses, materials, machines, services, machine/material compatibility, work orders, production orders, stock movements, journal headers/lines and audit events.
+- Domain services for immutable stock movement creation, duplicate-source prevention, negative-stock prevention, journal persistence and a first-pass production cost breakdown.
+- Unit tests for monetary conversion, journal balance, schema constraints, stock ledger behaviour and costing arithmetic.
+- GitHub Actions workflow definition for the unit-test suite.
+
+## Not production-ready
+The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, chart-of-accounts master, accounting-period close, invoice/receipt/purchase posting, costing method policy (FIFO/weighted average), tax configuration, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2.
+
+The stock ledger service assumes a caller-managed transaction and uses movement types with a defined sign. Transfers require a paired transfer-out/transfer-in in one transaction. The current schema does not yet enforce that pair atomically. Production costing is a calculation foundation, not a full routing/work-center costing engine.
+
+## Required release gates
+1. Run all tests in CI and retain successful run evidence.
+2. Add migration scripts and verify upgrade from a copy of the legacy database.
+3. Implement login, password hashing, role/permission checks, CSRF protection for browser forms, and audit logging.
+4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions.
+5. Add account master and validate posted journal lines against active accounts.
+6. Add stock valuation policy, returns, adjustments, transfers and period-end reconciliation.
+7. Add Arabic reports: trial balance, income statement, balance sheet, cash flow, customer/supplier statements, inventory valuation and job profitability.
+8. Add LAN deployment, PostgreSQL configuration, backup/restore and concurrency tests.
+9. Import legacy Excel data into a staging area, produce exception reports, and reconcile opening balances before approval.
+10. Build and test the Windows installer on a clean Windows machine and publish a versioned release.
+
+## Safe use
+Do not use the current branch for live financial books or opening balances. Treat all records as test data until the release gates above are completed and the user approves the reconciled opening balances.
