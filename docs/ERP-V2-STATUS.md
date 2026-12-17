@@ -3,12 +3,12 @@
 ## Implemented foundation
 - Monetary primitives: integer EGP piastres, Decimal conversion and balanced journal validation.
 - Extensible SQLAlchemy domain tables for users, warehouses, materials, machines, services, machine/material compatibility, work orders, production orders, stock movements, chart of accounts, journal headers/lines and audit events.
-- Domain services for immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence with active/postable account validation and a first-pass production cost breakdown.
+- Domain services for immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence with active/postable account validation, and sales invoice posting with integer-piastre line totals, optional tax liability and an automatically balanced receivable/revenue journal.
 - Unit tests for monetary conversion, journal balance, schema constraints, stock ledger behaviour and costing arithmetic.
 - GitHub Actions workflow definition for the unit-test suite.
 
 ## Not production-ready
-The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, chart-of-accounts master, accounting-period close, invoice/receipt/purchase posting, costing method policy (FIFO/weighted average), tax configuration, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2.
+The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, customer/supplier statements, cash receipt/payment workflows, purchase posting, accounting-period close, costing method policy (FIFO/weighted average), configurable tax rules, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2. Sales invoice posting is currently a domain service and is not yet exposed through the Arabic UI.
 
 The stock ledger service assumes a caller-managed transaction. The transfer service writes paired transfer-out/transfer-in rows in that transaction; callers must commit or roll back the transaction as a unit. Concurrency-safe stock reservation/locking and database-level transfer-pair enforcement remain unimplemented. Production costing is a calculation foundation, not a full routing/work-center costing engine.
 
@@ -16,7 +16,7 @@ The stock ledger service assumes a caller-managed transaction. The transfer serv
 1. Run all tests in CI and retain successful run evidence.
 2. Add migration scripts and verify upgrade from a copy of the legacy database.
 3. Implement login, password hashing, role/permission checks, CSRF protection for browser forms, and audit logging.
-4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions.
+4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions. Sales invoice posting now has a tested domain-service foundation; UI integration, receipts and purchasing remain outstanding.
 5. Add account master and validate posted journal lines against active accounts.
 6. Add stock valuation policy, returns, adjustments, transfers and period-end reconciliation.
 7. Add Arabic reports: trial balance, income statement, balance sheet, cash flow, customer/supplier statements, inventory valuation and job profitability.
