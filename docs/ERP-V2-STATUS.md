@@ -2,8 +2,8 @@
 
 ## Implemented foundation
 - Monetary primitives: integer EGP piastres, Decimal conversion and balanced journal validation.
-- Extensible SQLAlchemy domain tables for users, warehouses, materials, machines, services, machine/material compatibility, work orders, production orders, stock movements, journal headers/lines and audit events.
-- Domain services for immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence and a first-pass production cost breakdown.
+- Extensible SQLAlchemy domain tables for users, warehouses, materials, machines, services, machine/material compatibility, work orders, production orders, stock movements, chart of accounts, journal headers/lines and audit events.
+- Domain services for immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence with active/postable account validation and a first-pass production cost breakdown.
 - Unit tests for monetary conversion, journal balance, schema constraints, stock ledger behaviour and costing arithmetic.
 - GitHub Actions workflow definition for the unit-test suite.
 
