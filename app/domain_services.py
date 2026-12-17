@@ -1,0 +1,164 @@
+"""Transactional domain services for stock, production costing and journal posting.
+
+Quantities are stored as integer thousandths of the base unit; money as integer
+piastres. These functions intentionally require a caller-managed SQLAlchemy
+transaction so a document and its ledger effects can commit atomically.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+from sqlalchemy import select, func
+from sqlalchemy.orm import Session
+
+from app.accounting import JournalEntry, JournalLine, build_journal_entry
+from app.domain_models import (
+    ERPUser, JournalEntryRecord, JournalLineRecord, StockMovement,
+)
+
+
+class DomainError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ProductionCost:
+    material_piasters: int
+    machine_piasters: int
+    labor_piasters: int
+    other_piasters: int
+
+    @property
+    def total_piasters(self) -> int:
+        return (
+            self.material_piasters + self.machine_piasters
+            + self.labor_piasters + self.other_piasters
+        )
+
+
+def _nonnegative_int(value: int, label: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise DomainError(f"{label} must be a non-negative integer")
+
+
+def line_cost_piasters(quantity_milli: int, unit_cost_piasters: int) -> int:
+    """Cost = quantity (3 decimals) × cost per base unit, rounded to piastre."""
+    _nonnegative_int(quantity_milli, "quantity_milli")
+    _nonnegative_int(unit_cost_piasters, "unit_cost_piasters")
+    amount = (Decimal(quantity_milli) * Decimal(unit_cost_piasters) / Decimal(1000))
+    return int(amount.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def calculate_production_cost(
+    *, material_lines: list[tuple[int, int]], machine_minutes: int,
+    machine_cost_per_hour_piasters: int, labor_minutes: int,
+    labor_cost_per_hour_piasters: int, other_cost_piasters: int = 0,
+) -> ProductionCost:
+    _nonnegative_int(machine_minutes, "machine_minutes")
+    _nonnegative_int(machine_cost_per_hour_piasters, "machine_cost_per_hour_piasters")
+    _nonnegative_int(labor_minutes, "labor_minutes")
+    _nonnegative_int(labor_cost_per_hour_piasters, "labor_cost_per_hour_piasters")
+    _nonnegative_int(other_cost_piasters, "other_cost_piasters")
+    material_total = sum(line_cost_piasters(q, c) for q, c in material_lines)
+    machine_total = line_cost_piasters(machine_minutes, machine_cost_per_hour_piasters) // 60
+    labor_total = line_cost_piasters(labor_minutes, labor_cost_per_hour_piasters) // 60
+    return ProductionCost(material_total, machine_total, labor_total, other_cost_piasters)
+
+
+def stock_balance_milli(
+    session: Session, *, warehouse_id: int, material_id: int
+) -> int:
+    """Net balance from immutable movement ledger (receipts less issues)."""
+    rows = session.execute(
+        select(StockMovement.movement_type, func.sum(StockMovement.quantity * 1000))
+        .where(
+            StockMovement.warehouse_id == warehouse_id,
+            StockMovement.material_id == material_id,
+        )
+        .group_by(StockMovement.movement_type)
+    ).all()
+    balance = 0
+    for movement_type, quantity in rows:
+        q = int(Decimal(str(quantity)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        if movement_type in {"receipt", "adjustment_in", "transfer_in"}:
+            balance += q
+        elif movement_type in {"issue", "adjustment_out", "transfer_out"}:
+            balance -= q
+        else:
+            raise DomainError(f"Unsupported stock movement type: {movement_type}")
+    return balance
+
+
+def record_stock_movement(
+    session: Session, *, warehouse_id: int, material_id: int,
+    movement_type: str, quantity_milli: int, unit_cost_piasters: int,
+    source_type: str, source_id: int, source_line: int = 1,
+    created_by: int | None = None,
+) -> StockMovement:
+    """Add one immutable movement; reject duplicate source lines and negative stock."""
+    allowed = {"receipt", "issue", "adjustment_in", "adjustment_out", "transfer_in", "transfer_out"}
+    if movement_type not in allowed:
+        raise DomainError("Unsupported stock movement type")
+    if quantity_milli <= 0:
+        raise DomainError("Quantity must be greater than zero")
+    _nonnegative_int(unit_cost_piasters, "unit_cost_piasters")
+    if not source_type.strip() or source_id <= 0 or source_line <= 0:
+        raise DomainError("A valid source document and line are required")
+    existing = session.scalar(select(StockMovement.id).where(
+        StockMovement.source_type == source_type,
+        StockMovement.source_id == source_id,
+        StockMovement.source_line == source_line,
+        StockMovement.movement_type == movement_type,
+    ))
+    if existing is not None:
+        raise DomainError("This source document movement has already been posted")
+    if movement_type in {"issue", "adjustment_out", "transfer_out"}:
+        current = stock_balance_milli(
+            session, warehouse_id=warehouse_id, material_id=material_id
+        )
+        if quantity_milli > current:
+            raise DomainError("Insufficient stock for this issue")
+    movement = StockMovement(
+        warehouse_id=warehouse_id,
+        material_id=material_id,
+        movement_type=movement_type,
+        quantity=Decimal(quantity_milli) / Decimal(1000),
+        unit_cost_piasters=unit_cost_piasters,
+        source_type=source_type,
+        source_id=source_id,
+        source_line=source_line,
+        created_by=created_by,
+    )
+    session.add(movement)
+    session.flush()
+    return movement
+
+
+def post_journal_entry(
+    session: Session, *, entry_number: str, description: str,
+    entry_date, lines: list[JournalLine], created_by: int | None = None,
+    source_type: str | None = None, source_id: int | None = None,
+) -> JournalEntryRecord:
+    """Persist a balanced journal in the caller's transaction; no silent posting."""
+    entry: JournalEntry = build_journal_entry(entry_number, description, lines)
+    if session.scalar(select(JournalEntryRecord.id).where(
+        JournalEntryRecord.entry_number == entry_number
+    )) is not None:
+        raise DomainError("Journal entry number already exists")
+    record = JournalEntryRecord(
+        entry_number=entry_number, entry_date=entry_date,
+        description=description, source_type=source_type, source_id=source_id,
+        status="posted", created_by=created_by,
+    )
+    session.add(record)
+    session.flush()
+    for index, line in enumerate(entry.lines, start=1):
+        session.add(JournalLineRecord(
+            journal_entry_id=record.id, line_number=index,
+            account_code=line.account_code,
+            debit_piasters=line.debit_piasters,
+            credit_piasters=line.credit_piasters,
+            description=line.description,
+        ))
+    session.flush()
+    return record
