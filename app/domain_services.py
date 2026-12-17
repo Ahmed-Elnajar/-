@@ -11,7 +11,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
-from app.accounting import JournalEntry, JournalLine, build_journal_entry
+from app.accounting import AccountingError, JournalEntry, JournalLine, build_journal_entry
 from app.domain_models import (
     ERPUser, JournalEntryRecord, JournalLineRecord, StockMovement,
 )
@@ -144,7 +144,10 @@ def post_journal_entry(
     source_type: str | None = None, source_id: int | None = None,
 ) -> JournalEntryRecord:
     """Persist a balanced journal in the caller's transaction; no silent posting."""
-    entry: JournalEntry = build_journal_entry(entry_number, description, lines)
+    try:
+        entry: JournalEntry = build_journal_entry(entry_number, description, lines)
+    except AccountingError as exc:
+        raise DomainError(str(exc)) from exc
     if session.scalar(select(JournalEntryRecord.id).where(
         JournalEntryRecord.entry_number == entry_number
     )) is not None:
