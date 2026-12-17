@@ -5,12 +5,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine
+from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
     SalesLineInput, post_sales_invoice, post_customer_receipt,
-    invoice_outstanding_piasters,
+    invoice_outstanding_piasters, SupplierBillLineInput, post_supplier_bill,
+    post_supplier_payment, supplier_bill_outstanding_piasters,
 )
 
 
@@ -52,7 +53,10 @@ class LedgerServiceTests(unittest.TestCase):
             Account(code="1120", name="Bank", account_type="asset"),
             Account(code="4110", name="Sales", account_type="revenue"),
             Account(code="2140", name="VAT payable", account_type="liability"),
+            Account(code="1150", name="Input VAT", account_type="asset"),
+            Account(code="5100", name="Materials expense", account_type="expense"),
             BusinessPartner(code="C001", name="Test Customer", partner_type="customer"),
+            BusinessPartner(code="S001", name="Test Supplier", partner_type="supplier"),
         ])
         self.session.commit()
 
@@ -339,6 +343,90 @@ class LedgerServiceTests(unittest.TestCase):
                 allocations=[(invoice.id, 1000)],
                 cash_or_bank_account="1120", receivable_account="1110",
                 payment_method="crypto",
+            )
+        self.session.rollback()
+
+
+
+    def _make_supplier_bill(self, number="BILL-001", amount=10000):
+        supplier = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "S001"))
+        return post_supplier_bill(
+            self.session, bill_number=number, supplier_id=supplier.id,
+            bill_date=datetime.now(timezone.utc),
+            lines=[SupplierBillLineInput("خامات طباعة", "5100", amount)],
+            payable_account="2110",
+        )
+
+    def test_supplier_bill_posts_balanced_journal_and_tax(self):
+        supplier = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "S001"))
+        bill = post_supplier_bill(
+            self.session, bill_number="BILL-TAX", supplier_id=supplier.id,
+            bill_date=datetime.now(timezone.utc),
+            lines=[
+                SupplierBillLineInput("خامات", "5100", 9000),
+                SupplierBillLineInput("خدمة نقل", "5100", 1000),
+            ],
+            payable_account="2110", input_tax_account="1150", tax_piasters=1500,
+        )
+        self.session.commit()
+        self.assertEqual(bill.subtotal_piasters, 10000)
+        self.assertEqual(bill.total_piasters, 11500)
+        self.assertEqual(len(self.session.scalars(
+            select(SupplierBillLine).where(SupplierBillLine.bill_id == bill.id)
+        ).all()), 2)
+        journal = self.session.get(JournalEntryRecord, bill.journal_entry_id)
+        lines = self.session.scalars(
+            select(JournalLineRecord).where(JournalLineRecord.journal_entry_id == journal.id)
+        ).all()
+        self.assertEqual(sum(x.debit_piasters for x in lines), 11500)
+        self.assertEqual(sum(x.credit_piasters for x in lines), 11500)
+
+    def test_supplier_payment_partial_then_full_and_balance(self):
+        bill = self._make_supplier_bill()
+        self.session.commit()
+        supplier = self.session.get(BusinessPartner, bill.supplier_id)
+        self.assertEqual(supplier_bill_outstanding_piasters(self.session, bill_id=bill.id), 10000)
+        payment1 = post_supplier_payment(
+            self.session, payment_number="SPAY-001", supplier_id=supplier.id,
+            payment_date=datetime.now(timezone.utc), allocations=[(bill.id, 3500)],
+            payable_account="2110", cash_or_bank_account="1120", payment_method="bank",
+        )
+        self.session.commit()
+        self.assertEqual(payment1.amount_piasters, 3500)
+        self.assertEqual(supplier_bill_outstanding_piasters(self.session, bill_id=bill.id), 6500)
+        payment2 = post_supplier_payment(
+            self.session, payment_number="SPAY-002", supplier_id=supplier.id,
+            payment_date=datetime.now(timezone.utc), allocations=[(bill.id, 6500)],
+            payable_account="2110", cash_or_bank_account="1120",
+        )
+        self.session.commit()
+        self.assertEqual(supplier_bill_outstanding_piasters(self.session, bill_id=bill.id), 0)
+        journal = self.session.get(JournalEntryRecord, payment2.journal_entry_id)
+        lines = self.session.scalars(
+            select(JournalLineRecord).where(JournalLineRecord.journal_entry_id == journal.id)
+        ).all()
+        self.assertEqual(sum(x.debit_piasters for x in lines), 6500)
+        self.assertEqual(sum(x.credit_piasters for x in lines), 6500)
+
+    def test_supplier_payment_rejects_overpayment_and_other_supplier_bill(self):
+        bill = self._make_supplier_bill("BILL-OVER", 2000)
+        self.session.commit()
+        supplier = self.session.get(BusinessPartner, bill.supplier_id)
+        with self.assertRaisesRegex(DomainError, "exceeds"):
+            post_supplier_payment(
+                self.session, payment_number="SPAY-OVER", supplier_id=supplier.id,
+                payment_date=datetime.now(timezone.utc), allocations=[(bill.id, 2001)],
+                payable_account="2110", cash_or_bank_account="1120",
+            )
+        self.session.rollback()
+        other = BusinessPartner(code="S002", name="Other Supplier", partner_type="supplier")
+        self.session.add(other)
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "different supplier"):
+            post_supplier_payment(
+                self.session, payment_number="SPAY-WRONG", supplier_id=other.id,
+                payment_date=datetime.now(timezone.utc), allocations=[(bill.id, 1000)],
+                payable_account="2110", cash_or_bank_account="1120",
             )
         self.session.rollback()
 
