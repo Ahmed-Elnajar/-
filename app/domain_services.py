@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 
 from app.accounting import AccountingError, JournalEntry, JournalLine, build_journal_entry
 from app.domain_models import (
-    Account, ERPUser, JournalEntryRecord, JournalLineRecord, StockMovement,
+    Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
+    SalesInvoice, SalesInvoiceLine, StockMovement,
 )
 
 
@@ -250,3 +251,91 @@ def record_stock_transfer(
     session.add_all([outgoing, incoming])
     session.flush()
     return outgoing, incoming
+
+
+@dataclass(frozen=True)
+class SalesLineInput:
+    description: str
+    quantity_milli: int
+    unit_price_piasters: int
+
+
+def post_sales_invoice(
+    session: Session, *, invoice_number: str, customer_id: int,
+    invoice_date, lines: list[SalesLineInput], receivable_account: str,
+    revenue_account: str, tax_account: str | None = None,
+    tax_piasters: int = 0, due_date=None, created_by: int | None = None,
+) -> SalesInvoice:
+    """Create a posted sales invoice and its balanced journal in one DB transaction.
+
+    The caller owns commit/rollback. Amounts are integer piastres and quantities
+    are integer thousandths. No cash receipt is implied by issuing the invoice.
+    """
+    if not isinstance(invoice_number, str) or not invoice_number.strip():
+        raise DomainError("Invoice number is required")
+    if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+        raise DomainError("A valid customer is required")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
+    if isinstance(tax_piasters, bool) or not isinstance(tax_piasters, int) or tax_piasters < 0:
+        raise DomainError("Tax must be a non-negative integer in piastres")
+    if not lines:
+        raise DomainError("A sales invoice requires at least one line")
+    customer = session.get(BusinessPartner, customer_id)
+    if customer is None or not customer.is_active or customer.partner_type not in {"customer", "both"}:
+        raise DomainError("Customer does not exist, is inactive, or is not a customer")
+    if session.scalar(select(SalesInvoice.id).where(
+        SalesInvoice.number == invoice_number.strip()
+    )) is not None:
+        raise DomainError("Sales invoice number already exists")
+    normalized: list[tuple[SalesLineInput, int]] = []
+    subtotal = 0
+    for line in lines:
+        if not isinstance(line.description, str) or not line.description.strip():
+            raise DomainError("Every invoice line requires a description")
+        if isinstance(line.quantity_milli, bool) or not isinstance(line.quantity_milli, int) or line.quantity_milli <= 0:
+            raise DomainError("Invoice line quantity must be a positive integer in thousandths")
+        _nonnegative_int(line.unit_price_piasters, "unit_price_piasters")
+        amount = line_cost_piasters(line.quantity_milli, line.unit_price_piasters)
+        subtotal += amount
+        normalized.append((line, amount))
+    if subtotal <= 0:
+        raise DomainError("Sales invoice subtotal must be greater than zero")
+    if tax_piasters and not tax_account:
+        raise DomainError("A tax account is required when invoice tax is non-zero")
+    invoice = SalesInvoice(
+        number=invoice_number.strip(), customer_id=customer_id,
+        invoice_date=invoice_date, due_date=due_date,
+        subtotal_piasters=subtotal, tax_piasters=tax_piasters,
+        total_piasters=subtotal + tax_piasters, status="posted",
+    )
+    session.add(invoice)
+    session.flush()
+    for index, (line, amount) in enumerate(normalized, start=1):
+        session.add(SalesInvoiceLine(
+            invoice_id=invoice.id, line_number=index,
+            description=line.description.strip(), quantity_milli=line.quantity_milli,
+            unit_price_piasters=line.unit_price_piasters, line_total_piasters=amount,
+        ))
+    journal_lines = [
+        JournalLine(receivable_account, debit_piasters=subtotal + tax_piasters,
+                    description=f"ذمم العميل - فاتورة {invoice.number}"),
+        JournalLine(revenue_account, credit_piasters=subtotal,
+                    description=f"إيراد المبيعات - فاتورة {invoice.number}"),
+    ]
+    if tax_piasters:
+        journal_lines.append(JournalLine(
+            tax_account, credit_piasters=tax_piasters,
+            description=f"ضريبة مستحقة - فاتورة {invoice.number}",
+        ))
+    journal = post_journal_entry(
+        session, entry_number=f"SI-{invoice.number}",
+        description=f"ترحيل فاتورة مبيعات {invoice.number}",
+        entry_date=invoice_date, lines=journal_lines,
+        created_by=created_by, source_type="sales_invoice", source_id=invoice.id,
+    )
+    invoice.journal_entry_id = journal.id
+    session.flush()
+    return invoice
