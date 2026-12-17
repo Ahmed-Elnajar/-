@@ -8,7 +8,7 @@
 - GitHub Actions workflow definition for the unit-test suite.
 
 ## Not production-ready
-The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, customer/supplier statements, cash receipt/payment workflows, purchase posting, accounting-period close, costing method policy (FIFO/weighted average), configurable tax rules, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2. Sales invoice posting and customer receipt posting, supplier bill posting and allocated supplier payments are currently domain services and are not yet exposed through the Arabic UI. Receipts support partial or full allocation across invoices for one customer, with overpayment and cross-customer allocation rejected. Unallocated customer advances are not yet supported.
+The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, customer/supplier statements, cash receipt/payment workflows, purchase posting, accounting-period close, costing method policy (FIFO/weighted average), configurable tax rules, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2. Sales invoice posting, customer receipt posting, supplier bill posting and allocated supplier payments are implemented as tested domain services but are not yet exposed through the Arabic UI. Receipts and supplier payments support partial or full allocation to posted invoices/bills for one customer/supplier, with overpayment and cross-party allocation rejected. Supplier bills support a separate input-tax account when tax is applied. Unallocated customer advances are not yet supported.
 
 The stock ledger service assumes a caller-managed transaction. The transfer service writes paired transfer-out/transfer-in rows in that transaction; callers must commit or roll back the transaction as a unit. Concurrency-safe stock reservation/locking and database-level transfer-pair enforcement remain unimplemented. Production costing is a calculation foundation, not a full routing/work-center costing engine.
 
@@ -16,7 +16,7 @@ The stock ledger service assumes a caller-managed transaction. The transfer serv
 1. Run all tests in CI and retain successful run evidence.
 2. Add migration scripts and verify upgrade from a copy of the legacy database.
 3. Implement login, password hashing, role/permission checks, CSRF protection for browser forms, and audit logging.
-4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions. Sales invoice and customer receipt posting now have tested domain-service foundations; UI integration, supplier purchases/payments and customer advances remain outstanding.
+4. Integrate master data, stock, production, sales, purchasing, receipts/payments and double-entry posting through atomic document transactions. Sales invoices, customer receipts, supplier bills and supplier payments now have tested domain-service foundations; UI integration, customer/supplier statements and customer advances remain outstanding.
 5. Add account master and validate posted journal lines against active accounts.
 6. Add stock valuation policy, returns, adjustments, transfers and period-end reconciliation.
 7. Add Arabic reports: trial balance, income statement, balance sheet, cash flow, customer/supplier statements, inventory valuation and job profitability.
@@ -29,7 +29,7 @@ Do not use the current branch for live financial books or opening balances. Trea
 
 
 ## Branding and tenant identity
-- Bundled the supplied Roya Brand logo as the default program identity.
+- Bundled the user's supplied Roya Brand logo artwork as the default program identity. The committed WebP is a reduced-resolution copy for efficient display; the artwork, colors, Arabic and English wordmarks, and composition are retained.
 - Added persistent company profile settings to the Windows/local pilot: company name, phone, address, tax number, and logo upload (PNG/JPG/WEBP up to 3 MB).
 - Added visible ownership/development notice: "حقوق الحفظ والتطوير محفوظة لشركة رؤية براند" and technical administration contact "م. أحمد النجار — 01062167763".
 - Tenant logo and contact details are stored in the local app data directory and displayed in the application header. The default Roya Brand identity remains the program attribution.
