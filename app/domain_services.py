@@ -15,7 +15,7 @@ from app.accounting import AccountingError, JournalEntry, JournalLine, build_jou
 from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
-    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation, ProductionMaterialReturn, ProductionWaste,
+    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation, ProductionMaterialReturn, ProductionWaste, ProductionOutput,
     PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
     ProductionOrder, ProductionMaterialConsumption,
 )
@@ -1002,5 +1002,68 @@ def record_production_waste(
         total_cost_piasters=total_cost, reason=reason,
     )
     session.add(record)
+    session.flush()
+    return record
+
+
+@dataclass(frozen=True)
+class ProductionOutputInput:
+    line_number: int
+    accepted_quantity_milli: int
+    rejected_quantity_milli: int = 0
+    rejection_reason: str | None = None
+
+
+def record_production_output(
+    session: Session, *, production_order_id: int,
+    output: ProductionOutputInput,
+) -> ProductionOutput:
+    """Record partial accepted/rejected output and update order completion quantity.
+
+    Rejected units are tracked separately and do not count toward completed
+    good quantity. Caller owns the database transaction.
+    """
+    if isinstance(production_order_id, bool) or not isinstance(production_order_id, int) or production_order_id <= 0:
+        raise DomainError("A valid production order is required")
+    if not isinstance(output, ProductionOutputInput):
+        raise DomainError("Invalid production output")
+    if isinstance(output.line_number, bool) or not isinstance(output.line_number, int) or output.line_number <= 0:
+        raise DomainError("Production output line number must be positive")
+    _nonnegative_int(output.accepted_quantity_milli, "accepted_quantity_milli")
+    _nonnegative_int(output.rejected_quantity_milli, "rejected_quantity_milli")
+    if output.accepted_quantity_milli + output.rejected_quantity_milli <= 0:
+        raise DomainError("Production output must contain accepted or rejected quantity")
+    reason = output.rejection_reason.strip() if isinstance(output.rejection_reason, str) else None
+    if output.rejected_quantity_milli and not reason:
+        raise DomainError("A rejection reason is required when rejected quantity is recorded")
+    if reason is not None and len(reason) > 250:
+        raise DomainError("Rejection reason cannot exceed 250 characters")
+    order = session.get(ProductionOrder, production_order_id)
+    if order is None or order.status not in {"planned", "in_progress"}:
+        raise DomainError("Production order was not found or is not open for output")
+    if session.scalar(select(ProductionOutput.id).where(
+        ProductionOutput.production_order_id == production_order_id,
+        ProductionOutput.line_number == output.line_number,
+    )) is not None:
+        raise DomainError("Production output line already exists")
+    current_good = int((Decimal(str(order.completed_quantity)) * Decimal(1000)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    planned = int((Decimal(str(order.planned_quantity)) * Decimal(1000)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    if current_good + output.accepted_quantity_milli > planned:
+        raise DomainError("Accepted production quantity exceeds the remaining planned quantity")
+    record = ProductionOutput(
+        production_order_id=production_order_id, line_number=output.line_number,
+        accepted_quantity_milli=output.accepted_quantity_milli,
+        rejected_quantity_milli=output.rejected_quantity_milli,
+        rejection_reason=reason,
+    )
+    session.add(record)
+    order.completed_quantity = Decimal(current_good + output.accepted_quantity_milli) / Decimal(1000)
+    if current_good + output.accepted_quantity_milli == planned:
+        order.status = "completed"
+        order.completed_at = datetime.now(timezone.utc)
+    else:
+        order.status = "in_progress"
+        if order.started_at is None:
+            order.started_at = datetime.now(timezone.utc)
     session.flush()
     return record
