@@ -26,3 +26,11 @@ The stock ledger service assumes a caller-managed transaction. The transfer serv
 
 ## Safe use
 Do not use the current branch for live financial books or opening balances. Treat all records as test data until the release gates above are completed and the user approves the reconciled opening balances.
+
+
+## Branding and tenant identity
+- Bundled the supplied Roya Brand logo as the default program identity.
+- Added persistent company profile settings to the Windows/local pilot: company name, phone, address, tax number, and logo upload (PNG/JPG/WEBP up to 3 MB).
+- Added visible ownership/development notice: "حقوق الحفظ والتطوير محفوظة لشركة رؤية براند" and technical administration contact "م. أحمد النجار — 01062167763".
+- Tenant logo and contact details are stored in the local app data directory and displayed in the application header. The default Roya Brand identity remains the program attribution.
+- This is an initial branding/settings implementation only. Printing the tenant logo on every invoice/report, role-protected settings, and a formal commercial license/ownership agreement are not yet implemented.
