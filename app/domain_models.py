@@ -259,6 +259,35 @@ class SupplierBillLine(ERPBase):
     line_total_piasters: Mapped[int] = mapped_column(Integer)
 
 
+class PurchaseReceipt(ERPBase):
+    """Physical receipt of purchased materials; separate from supplier financial bill."""
+    __tablename__ = "purchase_receipts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("business_partners.id", ondelete="RESTRICT"), index=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="RESTRICT"), index=True)
+    receipt_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="posted", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("erp_users.id", ondelete="RESTRICT"), nullable=True)
+
+
+class PurchaseReceiptLine(ERPBase):
+    __tablename__ = "purchase_receipt_lines"
+    __table_args__ = (
+        CheckConstraint("line_number > 0", name="ck_purchase_receipt_line_number_positive"),
+        CheckConstraint("quantity_milli > 0", name="ck_purchase_receipt_quantity_positive"),
+        CheckConstraint("unit_cost_piasters >= 0", name="ck_purchase_receipt_cost_nonnegative"),
+        UniqueConstraint("receipt_id", "line_number", name="uq_purchase_receipt_line_number"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("purchase_receipts.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id", ondelete="RESTRICT"), index=True)
+    quantity_milli: Mapped[int] = mapped_column(Integer)
+    unit_cost_piasters: Mapped[int] = mapped_column(Integer)
+    stock_movement_id: Mapped[int] = mapped_column(ForeignKey("stock_movements.id", ondelete="RESTRICT"), unique=True)
+
+
 class SupplierPayment(ERPBase):
     __tablename__ = "supplier_payments"
     __table_args__ = (
