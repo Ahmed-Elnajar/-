@@ -8,7 +8,7 @@ from app.accounting import AccountingError, JournalLine
 from app.domain_models import ERPBase, Material, Warehouse, StockMovement, JournalLineRecord
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
-    record_stock_movement, stock_balance_milli, post_journal_entry,
+    record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
 )
 
 
@@ -92,6 +92,62 @@ class LedgerServiceTests(unittest.TestCase):
                 entry_date=datetime.now(timezone.utc),
                 lines=[JournalLine("1110", debit_piasters=1001), JournalLine("4110", credit_piasters=1000)],
             )
+
+
+    def test_transfer_posts_balanced_pair_and_updates_both_warehouses(self):
+        destination = Warehouse(code="WH2", name="Secondary")
+        self.session.add(destination)
+        self.session.commit()
+        record_stock_movement(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id,
+            movement_type="receipt", quantity_milli=7000, unit_cost_piasters=250,
+            source_type="purchase", source_id=91,
+        )
+        self.session.commit()
+        outgoing, incoming = record_stock_transfer(
+            self.session, from_warehouse_id=self.warehouse.id,
+            to_warehouse_id=destination.id, material_id=self.material.id,
+            quantity_milli=2500, unit_cost_piasters=250,
+            source_type="transfer", source_id=92,
+        )
+        self.session.commit()
+        self.assertEqual(outgoing.movement_type, "transfer_out")
+        self.assertEqual(incoming.movement_type, "transfer_in")
+        self.assertEqual(stock_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id
+        ), 4500)
+        self.assertEqual(stock_balance_milli(
+            self.session, warehouse_id=destination.id, material_id=self.material.id
+        ), 2500)
+
+    def test_transfer_rejects_insufficient_stock_and_same_warehouse(self):
+        with self.assertRaises(DomainError):
+            record_stock_transfer(
+                self.session, from_warehouse_id=self.warehouse.id,
+                to_warehouse_id=self.warehouse.id, material_id=self.material.id,
+                quantity_milli=1, unit_cost_piasters=0,
+                source_type="transfer", source_id=93,
+            )
+        destination = Warehouse(code="WH3", name="Third")
+        self.session.add(destination)
+        self.session.commit()
+        with self.assertRaises(DomainError):
+            record_stock_transfer(
+                self.session, from_warehouse_id=self.warehouse.id,
+                to_warehouse_id=destination.id, material_id=self.material.id,
+                quantity_milli=1, unit_cost_piasters=0,
+                source_type="transfer", source_id=94,
+            )
+
+    def test_stock_movement_rejects_boolean_or_fractional_quantity(self):
+        for invalid in (True, 1.5, 0):
+            with self.subTest(quantity=invalid), self.assertRaises(DomainError):
+                record_stock_movement(
+                    self.session, warehouse_id=self.warehouse.id,
+                    material_id=self.material.id, movement_type="receipt",
+                    quantity_milli=invalid, unit_cost_piasters=0,
+                    source_type="purchase", source_id=95,
+                )
 
 
 if __name__ == "__main__":
