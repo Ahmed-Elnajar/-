@@ -224,6 +224,69 @@ class ReceiptAllocation(ERPBase):
     amount_piasters: Mapped[int] = mapped_column(Integer)
 
 
+class SupplierBill(ERPBase):
+    """Supplier invoice/bill posted to accounts payable."""
+    __tablename__ = "supplier_bills"
+    __table_args__ = (
+        CheckConstraint("subtotal_piasters > 0", name="ck_supplier_bill_subtotal_positive"),
+        CheckConstraint("tax_piasters >= 0", name="ck_supplier_bill_tax_nonnegative"),
+        CheckConstraint("total_piasters = subtotal_piasters + tax_piasters", name="ck_supplier_bill_total_matches"),
+        UniqueConstraint("journal_entry_id", name="uq_supplier_bill_journal"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("business_partners.id", ondelete="RESTRICT"), index=True)
+    bill_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    subtotal_piasters: Mapped[int] = mapped_column(Integer)
+    tax_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_piasters: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="posted", nullable=False)
+    journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True)
+
+
+class SupplierBillLine(ERPBase):
+    __tablename__ = "supplier_bill_lines"
+    __table_args__ = (
+        CheckConstraint("line_number > 0", name="ck_supplier_bill_line_number_positive"),
+        CheckConstraint("line_total_piasters >= 0", name="ck_supplier_bill_line_total_nonnegative"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bill_id: Mapped[int] = mapped_column(ForeignKey("supplier_bills.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(String(250))
+    debit_account_code: Mapped[str] = mapped_column(ForeignKey("accounts.code", ondelete="RESTRICT"))
+    line_total_piasters: Mapped[int] = mapped_column(Integer)
+
+
+class SupplierPayment(ERPBase):
+    __tablename__ = "supplier_payments"
+    __table_args__ = (
+        CheckConstraint("amount_piasters > 0", name="ck_supplier_payment_amount_positive"),
+        UniqueConstraint("journal_entry_id", name="uq_supplier_payment_journal"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("business_partners.id", ondelete="RESTRICT"), index=True)
+    payment_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    amount_piasters: Mapped[int] = mapped_column(Integer)
+    payment_method: Mapped[str] = mapped_column(String(20))
+    reference: Mapped[str] = mapped_column(String(100), default="")
+    journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True)
+
+
+class SupplierPaymentAllocation(ERPBase):
+    __tablename__ = "supplier_payment_allocations"
+    __table_args__ = (
+        CheckConstraint("amount_piasters > 0", name="ck_supplier_payment_allocation_positive"),
+        UniqueConstraint("payment_id", "bill_id", name="uq_supplier_payment_bill_allocation"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("supplier_payments.id", ondelete="RESTRICT"), index=True)
+    bill_id: Mapped[int] = mapped_column(ForeignKey("supplier_bills.id", ondelete="RESTRICT"), index=True)
+    amount_piasters: Mapped[int] = mapped_column(Integer)
+
+
 class Account(ERPBase):
     """Chart-of-accounts master; only active posting accounts accept journal lines."""
     __tablename__ = "accounts"
