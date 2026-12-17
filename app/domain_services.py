@@ -60,8 +60,12 @@ def calculate_production_cost(
     _nonnegative_int(labor_cost_per_hour_piasters, "labor_cost_per_hour_piasters")
     _nonnegative_int(other_cost_piasters, "other_cost_piasters")
     material_total = sum(line_cost_piasters(q, c) for q, c in material_lines)
-    machine_total = line_cost_piasters(machine_minutes, machine_cost_per_hour_piasters) // 60
-    labor_total = line_cost_piasters(labor_minutes, labor_cost_per_hour_piasters) // 60
+    def minute_cost(minutes: int, hourly_rate_piasters: int) -> int:
+        amount = Decimal(minutes) * Decimal(hourly_rate_piasters) / Decimal(60)
+        return int(amount.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+    machine_total = minute_cost(machine_minutes, machine_cost_per_hour_piasters)
+    labor_total = minute_cost(labor_minutes, labor_cost_per_hour_piasters)
     return ProductionCost(material_total, machine_total, labor_total, other_cost_piasters)
 
 
@@ -70,7 +74,7 @@ def stock_balance_milli(
 ) -> int:
     """Net balance from immutable movement ledger (receipts less issues)."""
     rows = session.execute(
-        select(StockMovement.movement_type, func.sum(StockMovement.quantity * 1000))
+        select(StockMovement.movement_type, func.sum(StockMovement.quantity))
         .where(
             StockMovement.warehouse_id == warehouse_id,
             StockMovement.material_id == material_id,
@@ -79,7 +83,7 @@ def stock_balance_milli(
     ).all()
     balance = 0
     for movement_type, quantity in rows:
-        q = int(Decimal(str(quantity)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        q = int((Decimal(str(quantity)) * Decimal(1000)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         if movement_type in {"receipt", "adjustment_in", "transfer_in"}:
             balance += q
         elif movement_type in {"issue", "adjustment_out", "transfer_out"}:
