@@ -15,6 +15,7 @@ from app.domain_services import (
     customer_statement, supplier_statement, PurchaseReceiptLineInput, post_purchase_receipt,
     ProductionMaterialIssueInput, issue_material_to_production_order,
     ProductionMaterialReturnInput, return_material_from_production,
+    ProductionWaste, ProductionWasteInput, record_production_waste,
 )
 
 
@@ -644,6 +645,73 @@ class LedgerServiceTests(unittest.TestCase):
                 self.session, production_order_id=other_order.id,
                 returned=ProductionMaterialReturnInput(
                     line_number=1, consumption_id=issue.id, quantity_milli=1,
+                ),
+            )
+        self.session.rollback()
+
+
+    def test_production_waste_records_cost_without_changing_stock(self):
+        record_stock_movement(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id,
+            movement_type="receipt", quantity_milli=3000, unit_cost_piasters=200,
+            source_type="purchase", source_id=992,
+        )
+        self.session.commit()
+        issue = issue_material_to_production_order(
+            self.session, production_order_id=self.production_order.id,
+            issue=ProductionMaterialIssueInput(
+                line_number=1, warehouse_id=self.warehouse.id,
+                material_id=self.material.id, quantity_milli=2000,
+                unit_cost_piasters=200,
+            ),
+        )
+        self.session.commit()
+        before = stock_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id
+        )
+        waste = record_production_waste(
+            self.session, production_order_id=self.production_order.id,
+            waste=ProductionWasteInput(
+                line_number=1, consumption_id=issue.id,
+                quantity_milli=250, reason="قص زائد",
+            ),
+        )
+        self.session.commit()
+        self.assertEqual(waste.total_cost_piasters, 50)
+        self.assertEqual(waste.reason, "قص زائد")
+        self.assertEqual(stock_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id
+        ), before)
+
+    def test_production_waste_cannot_exceed_remaining_after_returns(self):
+        record_stock_movement(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id,
+            movement_type="receipt", quantity_milli=2000, unit_cost_piasters=100,
+            source_type="purchase", source_id=993,
+        )
+        self.session.commit()
+        issue = issue_material_to_production_order(
+            self.session, production_order_id=self.production_order.id,
+            issue=ProductionMaterialIssueInput(
+                line_number=1, warehouse_id=self.warehouse.id,
+                material_id=self.material.id, quantity_milli=1000,
+                unit_cost_piasters=100,
+            ),
+        )
+        self.session.commit()
+        returned = return_material_from_production(
+            self.session, production_order_id=self.production_order.id,
+            returned=ProductionMaterialReturnInput(
+                line_number=1, consumption_id=issue.id, quantity_milli=400,
+            ),
+        )
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "exceeds"):
+            record_production_waste(
+                self.session, production_order_id=self.production_order.id,
+                waste=ProductionWasteInput(
+                    line_number=1, consumption_id=issue.id,
+                    quantity_milli=601, reason="هالك",
                 ),
             )
         self.session.rollback()
