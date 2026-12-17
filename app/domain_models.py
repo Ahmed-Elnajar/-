@@ -163,6 +163,26 @@ class ProductionMaterialReturn(ERPBase):
     stock_movement_id: Mapped[int] = mapped_column(ForeignKey("stock_movements.id", ondelete="RESTRICT"))
 
 
+class ProductionWaste(ERPBase):
+    """Non-returnable material loss recorded against an issued production line."""
+    __tablename__ = "production_waste"
+    __table_args__ = (
+        CheckConstraint("line_number > 0", name="ck_production_waste_line_positive"),
+        CheckConstraint("quantity_milli > 0", name="ck_production_waste_quantity_positive"),
+        CheckConstraint("unit_cost_piasters >= 0", name="ck_production_waste_cost_nonnegative"),
+        UniqueConstraint("production_order_id", "line_number", name="uq_production_waste_line"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    production_order_id: Mapped[int] = mapped_column(ForeignKey("production_orders.id", ondelete="RESTRICT"), index=True)
+    consumption_id: Mapped[int] = mapped_column(ForeignKey("production_material_consumptions.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    quantity_milli: Mapped[int] = mapped_column(Integer)
+    unit_cost_piasters: Mapped[int] = mapped_column(Integer)
+    total_cost_piasters: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(String(250))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class StockMovement(ERPBase):
     __tablename__ = "stock_movements"
     __table_args__ = (
