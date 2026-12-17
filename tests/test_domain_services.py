@@ -16,6 +16,14 @@ class CostingTests(unittest.TestCase):
     def test_quantity_cost_rounds_to_piaster(self):
         self.assertEqual(line_cost_piasters(1500, 101), 152)
 
+    def test_time_cost_uses_half_up_rounding(self):
+        cost = calculate_production_cost(
+            material_lines=[], machine_minutes=1,
+            machine_cost_per_hour_piasters=1,
+            labor_minutes=0, labor_cost_per_hour_piasters=0,
+        )
+        self.assertEqual(cost.machine_piasters, 0)
+
     def test_production_cost_breakdown(self):
         cost = calculate_production_cost(
             material_lines=[(2000, 2500), (500, 1000)],
