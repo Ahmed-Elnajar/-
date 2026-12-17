@@ -3,14 +3,14 @@
 ## Implemented foundation
 - Monetary primitives: integer EGP piastres, Decimal conversion and balanced journal validation.
 - Extensible SQLAlchemy domain tables for users, warehouses, materials, machines, services, machine/material compatibility, work orders, production orders, stock movements, journal headers/lines and audit events.
-- Domain services for immutable stock movement creation, duplicate-source prevention, negative-stock prevention, journal persistence and a first-pass production cost breakdown.
+- Domain services for immutable stock movement creation, duplicate-source prevention, strict quantity/identifier validation, negative-stock prevention, paired warehouse transfers, journal persistence and a first-pass production cost breakdown.
 - Unit tests for monetary conversion, journal balance, schema constraints, stock ledger behaviour and costing arithmetic.
 - GitHub Actions workflow definition for the unit-test suite.
 
 ## Not production-ready
 The existing FastAPI application remains the legacy single-device pilot and does not yet use the new ERP v2 domain tables in its screens or document workflows. There is no completed authentication/authorization, LAN deployment, database migration framework, chart-of-accounts master, accounting-period close, invoice/receipt/purchase posting, costing method policy (FIFO/weighted average), tax configuration, data import/reconciliation, automated backup/restore, or Windows installer for ERP v2.
 
-The stock ledger service assumes a caller-managed transaction and uses movement types with a defined sign. Transfers require a paired transfer-out/transfer-in in one transaction. The current schema does not yet enforce that pair atomically. Production costing is a calculation foundation, not a full routing/work-center costing engine.
+The stock ledger service assumes a caller-managed transaction. The transfer service writes paired transfer-out/transfer-in rows in that transaction; callers must commit or roll back the transaction as a unit. Concurrency-safe stock reservation/locking and database-level transfer-pair enforcement remain unimplemented. Production costing is a calculation foundation, not a full routing/work-center costing engine.
 
 ## Required release gates
 1. Run all tests in CI and retain successful run evidence.
