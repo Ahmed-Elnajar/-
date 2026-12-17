@@ -5,10 +5,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import Account, ERPBase, Material, Warehouse, StockMovement, JournalLineRecord
+from app.domain_models import Account, BusinessPartner, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, SalesInvoiceLine
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
+    SalesLineInput, post_sales_invoice,
 )
 
 
@@ -48,6 +49,8 @@ class LedgerServiceTests(unittest.TestCase):
             self.warehouse, self.material,
             Account(code="1110", name="Cash", account_type="asset"),
             Account(code="4110", name="Sales", account_type="revenue"),
+            Account(code="2140", name="VAT payable", account_type="liability"),
+            BusinessPartner(code="C001", name="Test Customer", partner_type="customer"),
         ])
         self.session.commit()
 
@@ -180,6 +183,69 @@ class LedgerServiceTests(unittest.TestCase):
                 lines=[JournalLine("4000", debit_piasters=100),
                        JournalLine("1110", credit_piasters=100)],
             )
+
+
+
+    def test_sales_invoice_posts_lines_and_balanced_journal_atomically(self):
+        customer = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "C001"))
+        invoice = post_sales_invoice(
+            self.session, invoice_number="INV-001", customer_id=customer.id,
+            invoice_date=datetime.now(timezone.utc),
+            lines=[
+                SalesLineInput("طباعة بنر", 2000, 1500),
+                SalesLineInput("تغليف", 1000, 500),
+            ],
+            receivable_account="1110", revenue_account="4110",
+            tax_account="2140", tax_piasters=300,
+        )
+        self.session.commit()
+        self.assertEqual(invoice.subtotal_piasters, 3500)
+        self.assertEqual(invoice.total_piasters, 3800)
+        self.assertIsNotNone(invoice.journal_entry_id)
+        invoice_lines = self.session.scalars(
+            select(SalesInvoiceLine).where(SalesInvoiceLine.invoice_id == invoice.id)
+        ).all()
+        self.assertEqual(len(invoice_lines), 2)
+        journal = self.session.get(JournalEntryRecord, invoice.journal_entry_id)
+        self.assertEqual(journal.status, "posted")
+        journal_lines = self.session.scalars(
+            select(JournalLineRecord).where(JournalLineRecord.journal_entry_id == journal.id)
+        ).all()
+        self.assertEqual(sum(x.debit_piasters for x in journal_lines), 3800)
+        self.assertEqual(sum(x.credit_piasters for x in journal_lines), 3800)
+
+    def test_sales_invoice_rejects_duplicate_number_and_invalid_customer(self):
+        customer = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "C001"))
+        args = dict(
+            invoice_number="INV-DUP", customer_id=customer.id,
+            invoice_date=datetime.now(timezone.utc),
+            lines=[SalesLineInput("طباعة", 1000, 1000)],
+            receivable_account="1110", revenue_account="4110",
+        )
+        post_sales_invoice(self.session, **args)
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "already exists"):
+            post_sales_invoice(self.session, **args)
+        supplier = BusinessPartner(code="S001", name="Test Supplier", partner_type="supplier")
+        self.session.add(supplier)
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "not a customer"):
+            post_sales_invoice(
+                self.session, **{**args, "invoice_number": "INV-BAD",
+                                 "customer_id": supplier.id}
+            )
+
+    def test_sales_invoice_requires_tax_account_when_tax_is_added(self):
+        customer = self.session.scalar(select(BusinessPartner).where(BusinessPartner.code == "C001"))
+        with self.assertRaisesRegex(DomainError, "tax account"):
+            post_sales_invoice(
+                self.session, invoice_number="INV-NOTAX", customer_id=customer.id,
+                invoice_date=datetime.now(timezone.utc),
+                lines=[SalesLineInput("طباعة", 1000, 1000)],
+                receivable_account="1110", revenue_account="4110",
+                tax_piasters=100,
+            )
+        self.session.rollback()
 
 
 
