@@ -609,6 +609,12 @@ class LedgerServiceTests(unittest.TestCase):
         ), 3750)
 
     def test_production_return_cannot_exceed_issue_or_reference_other_order(self):
+        record_stock_movement(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id,
+            movement_type="receipt", quantity_milli=2000, unit_cost_piasters=100,
+            source_type="purchase", source_id=991,
+        )
+        self.session.commit()
         issue = issue_material_to_production_order(
             self.session, production_order_id=self.production_order.id,
             issue=ProductionMaterialIssueInput(
@@ -617,6 +623,13 @@ class LedgerServiceTests(unittest.TestCase):
                 unit_cost_piasters=100,
             ),
         )
+        self.session.commit()
+        other_order = ProductionOrder(
+            number="PO-OTHER", work_order_id=self.work_order.id,
+            service_id=self.service.id, planned_quantity=1,
+            completed_quantity=0, status="planned",
+        )
+        self.session.add(other_order)
         self.session.commit()
         with self.assertRaisesRegex(DomainError, "exceeds"):
             return_material_from_production(
@@ -628,7 +641,7 @@ class LedgerServiceTests(unittest.TestCase):
         self.session.rollback()
         with self.assertRaisesRegex(DomainError, "does not belong"):
             return_material_from_production(
-                self.session, production_order_id=self.production_order.id + 999,
+                self.session, production_order_id=other_order.id,
                 returned=ProductionMaterialReturnInput(
                     line_number=1, consumption_id=issue.id, quantity_milli=1,
                 ),
