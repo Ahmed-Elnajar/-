@@ -1,0 +1,186 @@
+"""Extensible SQLAlchemy domain schema for ERP v2.
+
+This module defines the target operational entities separately from the legacy
+pilot tables. It is a schema foundation; production migrations and workflows
+must be completed before live use.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean, CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String,
+    Text, UniqueConstraint, func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class ERPBase(DeclarativeBase):
+    pass
+
+
+class ERPUser(ERPBase):
+    __tablename__ = "erp_users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(160))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Warehouse(ERPBase):
+    __tablename__ = "warehouses"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(30), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class Material(ERPBase):
+    __tablename__ = "materials"
+    __table_args__ = (
+        CheckConstraint("standard_cost_piasters >= 0", name="ck_material_cost_nonnegative"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(50), unique=True)
+    name: Mapped[str] = mapped_column(String(160), index=True)
+    material_type: Mapped[str] = mapped_column(String(50))
+    base_unit: Mapped[str] = mapped_column(String(20))
+    width_mm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    thickness_microns: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    standard_cost_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class Machine(ERPBase):
+    __tablename__ = "machines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True)
+    name: Mapped[str] = mapped_column(String(140))
+    process_type: Mapped[str] = mapped_column(String(60))
+    capacity_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    capacity_unit: Mapped[str] = mapped_column(String(20), default="ساعة")
+    setup_cost_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    running_cost_piasters_per_hour: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class Service(ERPBase):
+    __tablename__ = "services"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    pricing_unit: Mapped[str] = mapped_column(String(30))
+    default_sale_price_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class MachineMaterial(ERPBase):
+    __tablename__ = "machine_materials"
+    __table_args__ = (UniqueConstraint("machine_id", "material_id", name="uq_machine_material"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    machine_id: Mapped[int] = mapped_column(ForeignKey("machines.id", ondelete="RESTRICT"))
+    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id", ondelete="RESTRICT"))
+    is_preferred: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class WorkOrder(ERPBase):
+    __tablename__ = "work_orders"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_work_order_quantity_positive"),
+        CheckConstraint("agreed_total_piasters >= 0", name="ck_work_order_total_nonnegative"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(40), unique=True)
+    customer_id: Mapped[int] = mapped_column(Integer, index=True)
+    description: Mapped[str] = mapped_column(Text)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("1"))
+    agreed_total_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="new", index=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProductionOrder(ERPBase):
+    __tablename__ = "production_orders"
+    __table_args__ = (
+        CheckConstraint("planned_quantity > 0", name="ck_production_planned_positive"),
+        CheckConstraint("completed_quantity >= 0", name="ck_production_completed_nonnegative"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(40), unique=True)
+    work_order_id: Mapped[int] = mapped_column(ForeignKey("work_orders.id", ondelete="RESTRICT"), index=True)
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id", ondelete="RESTRICT"))
+    machine_id: Mapped[int | None] = mapped_column(ForeignKey("machines.id", ondelete="RESTRICT"), nullable=True)
+    planned_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3))
+    completed_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("0"))
+    status: Mapped[str] = mapped_column(String(30), default="planned", index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class StockMovement(ERPBase):
+    __tablename__ = "stock_movements"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_stock_movement_quantity_positive"),
+        CheckConstraint("unit_cost_piasters >= 0", name="ck_stock_movement_cost_nonnegative"),
+        UniqueConstraint("source_type", "source_id", "source_line", "movement_type", name="uq_stock_source_movement"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="RESTRICT"), index=True)
+    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id", ondelete="RESTRICT"), index=True)
+    movement_type: Mapped[str] = mapped_column(String(20))
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3))
+    unit_cost_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(40))
+    source_id: Mapped[int] = mapped_column(Integer)
+    source_line: Mapped[int] = mapped_column(Integer, default=1)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("erp_users.id", ondelete="RESTRICT"), nullable=True)
+
+
+class JournalEntryRecord(ERPBase):
+    __tablename__ = "journal_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entry_number: Mapped[str] = mapped_column(String(40), unique=True)
+    entry_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    description: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("erp_users.id", ondelete="RESTRICT"), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class JournalLineRecord(ERPBase):
+    __tablename__ = "journal_lines"
+    __table_args__ = (
+        CheckConstraint("debit_piasters >= 0", name="ck_journal_debit_nonnegative"),
+        CheckConstraint("credit_piasters >= 0", name="ck_journal_credit_nonnegative"),
+        CheckConstraint(
+            "(debit_piasters > 0 AND credit_piasters = 0) OR "
+            "(credit_piasters > 0 AND debit_piasters = 0)",
+            name="ck_journal_one_side_only",
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    journal_entry_id: Mapped[int] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    account_code: Mapped[str] = mapped_column(String(30), index=True)
+    debit_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    credit_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    description: Mapped[str] = mapped_column(String(250), default="")
+
+
+class AuditEvent(ERPBase):
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("erp_users.id", ondelete="RESTRICT"), nullable=True)
+    action: Mapped[str] = mapped_column(String(80), index=True)
+    entity_type: Mapped[str] = mapped_column(String(80))
+    entity_id: Mapped[str] = mapped_column(String(80))
+    before_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
