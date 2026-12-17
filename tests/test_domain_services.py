@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import ERPBase, Material, Warehouse, StockMovement, JournalLineRecord
+from app.domain_models import Account, ERPBase, Material, Warehouse, StockMovement, JournalLineRecord
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
@@ -44,7 +44,11 @@ class LedgerServiceTests(unittest.TestCase):
         self.session = Session(self.engine)
         self.warehouse = Warehouse(code="WH1", name="Main")
         self.material = Material(code="MAT1", name="Banner", material_type="banner", base_unit="m2")
-        self.session.add_all([self.warehouse, self.material])
+        self.session.add_all([
+            self.warehouse, self.material,
+            Account(code="1110", name="Cash", account_type="asset"),
+            Account(code="4110", name="Sales", account_type="revenue"),
+        ])
         self.session.commit()
 
     def tearDown(self):
@@ -148,6 +152,35 @@ class LedgerServiceTests(unittest.TestCase):
                     quantity_milli=invalid, unit_cost_piasters=0,
                     source_type="purchase", source_id=95,
                 )
+
+
+    def test_journal_rejects_unknown_inactive_and_header_accounts(self):
+        with self.assertRaisesRegex(DomainError, "Unknown account"):
+            post_journal_entry(
+                self.session, entry_number="JV-UNKNOWN", description="Unknown account",
+                entry_date=datetime.now(timezone.utc),
+                lines=[JournalLine("9999", debit_piasters=100),
+                       JournalLine("4110", credit_piasters=100)],
+            )
+        inactive = Account(code="1120", name="Closed cash", account_type="asset", is_active=False)
+        header = Account(code="4000", name="Revenue group", account_type="revenue", allow_posting=False)
+        self.session.add_all([inactive, header])
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "inactive"):
+            post_journal_entry(
+                self.session, entry_number="JV-INACTIVE", description="Inactive account",
+                entry_date=datetime.now(timezone.utc),
+                lines=[JournalLine("1120", debit_piasters=100),
+                       JournalLine("4110", credit_piasters=100)],
+            )
+        with self.assertRaisesRegex(DomainError, "header account"):
+            post_journal_entry(
+                self.session, entry_number="JV-HEADER", description="Header account",
+                entry_date=datetime.now(timezone.utc),
+                lines=[JournalLine("4000", debit_piasters=100),
+                       JournalLine("1110", credit_piasters=100)],
+            )
+
 
 
 if __name__ == "__main__":
