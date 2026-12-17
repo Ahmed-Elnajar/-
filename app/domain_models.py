@@ -195,6 +195,35 @@ class SalesInvoiceLine(ERPBase):
     line_total_piasters: Mapped[int] = mapped_column(Integer)
 
 
+class CustomerReceipt(ERPBase):
+    """Posted customer money receipt; invoice allocations are recorded separately."""
+    __tablename__ = "customer_receipts"
+    __table_args__ = (
+        CheckConstraint("amount_piasters > 0", name="ck_receipt_amount_positive"),
+        UniqueConstraint("journal_entry_id", name="uq_receipt_journal"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("business_partners.id", ondelete="RESTRICT"), index=True)
+    receipt_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    amount_piasters: Mapped[int] = mapped_column(Integer)
+    payment_method: Mapped[str] = mapped_column(String(20))
+    reference: Mapped[str] = mapped_column(String(100), default="")
+    journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True)
+
+
+class ReceiptAllocation(ERPBase):
+    __tablename__ = "receipt_allocations"
+    __table_args__ = (
+        CheckConstraint("amount_piasters > 0", name="ck_receipt_allocation_positive"),
+        UniqueConstraint("receipt_id", "invoice_id", name="uq_receipt_invoice_allocation"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("customer_receipts.id", ondelete="RESTRICT"), index=True)
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("sales_invoices.id", ondelete="RESTRICT"), index=True)
+    amount_piasters: Mapped[int] = mapped_column(Integer)
+
+
 class Account(ERPBase):
     """Chart-of-accounts master; only active posting accounts accept journal lines."""
     __tablename__ = "accounts"
