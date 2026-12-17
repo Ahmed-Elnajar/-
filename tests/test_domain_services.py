@@ -53,6 +53,7 @@ class LedgerServiceTests(unittest.TestCase):
             Account(code="1120", name="Bank", account_type="asset"),
             Account(code="4110", name="Sales", account_type="revenue"),
             Account(code="2140", name="VAT payable", account_type="liability"),
+            Account(code="2110", name="Accounts payable", account_type="liability"),
             Account(code="1150", name="Input VAT", account_type="asset"),
             Account(code="5100", name="Materials expense", account_type="expense"),
             BusinessPartner(code="C001", name="Test Customer", partner_type="customer"),
