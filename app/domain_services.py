@@ -15,7 +15,7 @@ from app.accounting import AccountingError, JournalEntry, JournalLine, build_jou
 from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
-    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation, ProductionMaterialReturn,
+    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation, ProductionMaterialReturn, ProductionWaste,
     PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
     ProductionOrder, ProductionMaterialConsumption,
 )
@@ -936,6 +936,70 @@ def return_material_from_production(
         quantity_milli=returned.quantity_milli,
         unit_cost_piasters=consumption.unit_cost_piasters,
         total_cost_piasters=total_cost, stock_movement_id=movement.id,
+    )
+    session.add(record)
+    session.flush()
+    return record
+
+
+@dataclass(frozen=True)
+class ProductionWasteInput:
+    line_number: int
+    consumption_id: int
+    quantity_milli: int
+    reason: str
+
+
+def record_production_waste(
+    session: Session, *, production_order_id: int,
+    waste: ProductionWasteInput,
+) -> ProductionWaste:
+    """Record material lost during production; it does not return stock.
+
+    Waste is charged at the originating issue cost. Cumulative returns plus
+    waste may not exceed the original issue quantity. Caller owns transaction.
+    """
+    if isinstance(production_order_id, bool) or not isinstance(production_order_id, int) or production_order_id <= 0:
+        raise DomainError("A valid production order is required")
+    if not isinstance(waste, ProductionWasteInput):
+        raise DomainError("Invalid production waste")
+    for value, label in (
+        (waste.line_number, "line_number"),
+        (waste.consumption_id, "consumption_id"),
+        (waste.quantity_milli, "quantity_milli"),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise DomainError(f"{label} must be a positive integer")
+    reason = waste.reason.strip() if isinstance(waste.reason, str) else ""
+    if not reason or len(reason) > 250:
+        raise DomainError("A waste reason of 1 to 250 characters is required")
+    order = session.get(ProductionOrder, production_order_id)
+    if order is None or order.status not in {"planned", "in_progress", "completed"}:
+        raise DomainError("Production order was not found or cannot accept waste")
+    consumption = session.get(ProductionMaterialConsumption, waste.consumption_id)
+    if consumption is None or consumption.production_order_id != production_order_id:
+        raise DomainError("The issue line does not belong to this production order")
+    if session.scalar(select(ProductionWaste.id).where(
+        ProductionWaste.production_order_id == production_order_id,
+        ProductionWaste.line_number == waste.line_number,
+    )) is not None:
+        raise DomainError("Production waste line already exists")
+    returned = session.scalar(select(func.coalesce(func.sum(
+        ProductionMaterialReturn.quantity_milli
+    ), 0)).where(ProductionMaterialReturn.consumption_id == consumption.id))
+    wasted = session.scalar(select(func.coalesce(func.sum(
+        ProductionWaste.quantity_milli
+    ), 0)).where(ProductionWaste.consumption_id == consumption.id))
+    remaining = consumption.quantity_milli - int(returned or 0) - int(wasted or 0)
+    if waste.quantity_milli > remaining:
+        raise DomainError("Waste quantity exceeds the unreturned and unwasted issued quantity")
+    total_cost = line_cost_piasters(waste.quantity_milli, consumption.unit_cost_piasters)
+    record = ProductionWaste(
+        production_order_id=production_order_id,
+        consumption_id=consumption.id, line_number=waste.line_number,
+        quantity_milli=waste.quantity_milli,
+        unit_cost_piasters=consumption.unit_cost_piasters,
+        total_cost_piasters=total_cost, reason=reason,
     )
     session.add(record)
     session.flush()
