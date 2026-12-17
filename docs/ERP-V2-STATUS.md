@@ -73,3 +73,11 @@ Do not use the current branch for live financial books or opening balances. Trea
 - Cumulative material returns plus recorded waste cannot exceed the originating issue quantity; duplicate lines, invalid order links and missing/oversized reasons are rejected.
 - Tests cover cost calculation, unchanged warehouse stock and quantity validation after prior returns.
 - Waste capture is not yet posted to a WIP/production variance general-ledger account; transaction commit/rollback remains caller-managed.
+
+
+## Production output reporting
+- Added production output records with separate accepted and rejected quantities.
+- Rejected quantity requires a reason and is not counted as completed good production.
+- Accepted quantities accumulate against the production order's planned quantity; the order moves to in-progress on first report and completed when the planned good quantity is reached.
+- Tests cover partial output, rejection reasons, overproduction prevention and automatic completion.
+- This records quantities only; finished-goods stock receipt, scrap disposition, labor/machine time capture and WIP accounting remain outstanding. Concurrent completion posting still requires database-level locking.
