@@ -11,6 +11,9 @@ class BrandingFoundationTests(unittest.TestCase):
         logo = ASSETS / "roya-brand.webp"
         self.assertTrue(logo.is_file())
         self.assertGreater(logo.stat().st_size, 1000)
+        raw = logo.read_bytes()
+        self.assertEqual(raw[:4], b"RIFF")
+        self.assertEqual(raw[8:12], b"WEBP")
         response = brand_logo()
         self.assertIsInstance(response, FileResponse)
         self.assertEqual(Path(response.path), logo)
