@@ -33,8 +33,13 @@ class JournalLine:
     def __post_init__(self) -> None:
         if not self.account_code or not self.account_code.strip():
             raise AccountingError("Account code is required")
-        if isinstance(self.debit_piasters, bool) or isinstance(self.credit_piasters, bool):
-            raise AccountingError("Boolean values are not valid monetary amounts")
+        if (
+            isinstance(self.debit_piasters, bool)
+            or isinstance(self.credit_piasters, bool)
+            or not isinstance(self.debit_piasters, int)
+            or not isinstance(self.credit_piasters, int)
+        ):
+            raise AccountingError("Journal amounts must be integer piastres")
         if self.debit_piasters < 0 or self.credit_piasters < 0:
             raise AccountingError("Debit and credit amounts cannot be negative")
         if self.debit_piasters and self.credit_piasters:
