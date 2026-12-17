@@ -103,6 +103,13 @@ def record_stock_movement(
     allowed = {"receipt", "issue", "adjustment_in", "adjustment_out", "transfer_in", "transfer_out"}
     if movement_type not in allowed:
         raise DomainError("Unsupported stock movement type")
+    for value, label in ((warehouse_id, "warehouse_id"), (material_id, "material_id")):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise DomainError(f"{label} must be a positive integer")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
     if isinstance(quantity_milli, bool) or not isinstance(quantity_milli, int) or quantity_milli <= 0:
         raise DomainError("Quantity must be a positive integer in thousandths")
     _nonnegative_int(unit_cost_piasters, "unit_cost_piasters")
