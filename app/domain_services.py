@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.accounting import AccountingError, JournalEntry, JournalLine, build_journal_entry
 from app.domain_models import (
     Account, BusinessPartner, ERPUser, JournalEntryRecord, JournalLineRecord,
-    SalesInvoice, SalesInvoiceLine, StockMovement,
+    CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
 )
 
 
@@ -339,3 +339,108 @@ def post_sales_invoice(
     invoice.journal_entry_id = journal.id
     session.flush()
     return invoice
+
+
+
+def invoice_outstanding_piasters(session: Session, *, invoice_id: int) -> int:
+    """Return invoice total less all posted receipt allocations."""
+    invoice = session.get(SalesInvoice, invoice_id)
+    if invoice is None or invoice.status != "posted":
+        raise DomainError("Posted sales invoice was not found")
+    allocated = session.scalar(
+        select(func.coalesce(func.sum(ReceiptAllocation.amount_piasters), 0))
+        .join(CustomerReceipt, ReceiptAllocation.receipt_id == CustomerReceipt.id)
+        .where(
+            ReceiptAllocation.invoice_id == invoice_id,
+            CustomerReceipt.journal_entry_id.is_not(None),
+        )
+    )
+    return invoice.total_piasters - int(allocated or 0)
+
+
+def post_customer_receipt(
+    session: Session, *, receipt_number: str, customer_id: int,
+    receipt_date, allocations: list[tuple[int, int]],
+    cash_or_bank_account: str, receivable_account: str,
+    payment_method: str = "cash", reference: str = "",
+    created_by: int | None = None,
+) -> CustomerReceipt:
+    """Post a receipt allocated to one or more customer invoices.
+
+    Each allocation is (invoice_id, amount_piasters). The total receipt must
+    equal its allocations; overpayments/unallocated cash are intentionally
+    rejected until customer-credit handling is implemented. Caller commits or
+    rolls back the receipt, allocations and journal as one transaction.
+    """
+    if not isinstance(receipt_number, str) or not receipt_number.strip():
+        raise DomainError("Receipt number is required")
+    if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+        raise DomainError("A valid customer is required")
+    if created_by is not None and (
+        isinstance(created_by, bool) or not isinstance(created_by, int) or created_by <= 0
+    ):
+        raise DomainError("created_by must be a positive integer")
+    if payment_method not in {"cash", "bank", "instapay", "cheque"}:
+        raise DomainError("Unsupported receipt payment method")
+    if not isinstance(reference, str):
+        raise DomainError("Receipt reference must be text")
+    if not allocations:
+        raise DomainError("At least one invoice allocation is required")
+    customer = session.get(BusinessPartner, customer_id)
+    if customer is None or not customer.is_active or customer.partner_type not in {"customer", "both"}:
+        raise DomainError("Customer does not exist, is inactive, or is not a customer")
+    if session.scalar(select(CustomerReceipt.id).where(
+        CustomerReceipt.number == receipt_number.strip()
+    )) is not None:
+        raise DomainError("Receipt number already exists")
+    seen: set[int] = set()
+    normalized: list[tuple[SalesInvoice, int]] = []
+    total = 0
+    for invoice_id, amount in allocations:
+        if isinstance(invoice_id, bool) or not isinstance(invoice_id, int) or invoice_id <= 0:
+            raise DomainError("Invoice id must be a positive integer")
+        if invoice_id in seen:
+            raise DomainError("An invoice can only be allocated once per receipt")
+        seen.add(invoice_id)
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise DomainError("Allocation must be a positive integer in piastres")
+        invoice = session.get(SalesInvoice, invoice_id)
+        if invoice is None or invoice.status != "posted":
+            raise DomainError("Allocated invoice does not exist or is not posted")
+        if invoice.customer_id != customer_id:
+            raise DomainError("Invoice belongs to a different customer")
+        outstanding = invoice_outstanding_piasters(session, invoice_id=invoice_id)
+        if amount > outstanding:
+            raise DomainError("Allocation exceeds the invoice outstanding balance")
+        normalized.append((invoice, amount))
+        total += amount
+    if total <= 0:
+        raise DomainError("Receipt total must be greater than zero")
+    receipt = CustomerReceipt(
+        number=receipt_number.strip(), customer_id=customer_id,
+        receipt_date=receipt_date, amount_piasters=total,
+        payment_method=payment_method, reference=reference.strip(),
+    )
+    session.add(receipt)
+    session.flush()
+    for invoice, amount in normalized:
+        session.add(ReceiptAllocation(
+            receipt_id=receipt.id, invoice_id=invoice.id,
+            amount_piasters=amount,
+        ))
+    journal = post_journal_entry(
+        session, entry_number=f"CR-{receipt.number}",
+        description=f"تحصيل من العميل - سند قبض {receipt.number}",
+        entry_date=receipt_date,
+        lines=[
+            JournalLine(cash_or_bank_account, debit_piasters=total,
+                        description=f"تحصيل {payment_method}"),
+            JournalLine(receivable_account, credit_piasters=total,
+                        description=f"تخفيض مديونية العميل"),
+        ],
+        created_by=created_by, source_type="customer_receipt",
+        source_id=receipt.id,
+    )
+    receipt.journal_entry_id = journal.id
+    session.flush()
+    return receipt
