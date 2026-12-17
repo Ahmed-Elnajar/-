@@ -1,4 +1,5 @@
 import hashlib
+import hashlib
 import unittest
 from pathlib import Path
 
@@ -15,7 +16,7 @@ class BrandingFoundationTests(unittest.TestCase):
         raw = logo.read_bytes()
         self.assertEqual(raw[:4], b"RIFF")
         self.assertEqual(raw[8:12], b"WEBP")
-        git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\\0" + raw).hexdigest()
+        git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
         self.assertEqual(git_blob, "780bef3b06230d3e8c0e4ae6b2b6d27a32b47f39")
         response = brand_logo()
         self.assertIsInstance(response, FileResponse)
