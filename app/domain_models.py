@@ -140,6 +140,32 @@ class ProductionOutput(ERPBase):
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ProductionTimeEntry(ERPBase):
+    """Machine and labor time captured against a production order."""
+    __tablename__ = "production_time_entries"
+    __table_args__ = (
+        CheckConstraint("line_number > 0", name="ck_production_time_line_positive"),
+        CheckConstraint("machine_minutes >= 0", name="ck_production_time_machine_minutes_nonnegative"),
+        CheckConstraint("labor_minutes >= 0", name="ck_production_time_labor_minutes_nonnegative"),
+        CheckConstraint("machine_cost_per_hour_piasters >= 0", name="ck_production_time_machine_rate_nonnegative"),
+        CheckConstraint("labor_cost_per_hour_piasters >= 0", name="ck_production_time_labor_rate_nonnegative"),
+        CheckConstraint("machine_minutes + labor_minutes > 0", name="ck_production_time_minutes_positive"),
+        CheckConstraint("machine_cost_piasters >= 0 AND labor_cost_piasters >= 0", name="ck_production_time_costs_nonnegative"),
+        UniqueConstraint("production_order_id", "line_number", name="uq_production_time_line"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    production_order_id: Mapped[int] = mapped_column(ForeignKey("production_orders.id", ondelete="RESTRICT"), index=True)
+    line_number: Mapped[int] = mapped_column(Integer)
+    machine_id: Mapped[int | None] = mapped_column(ForeignKey("machines.id", ondelete="RESTRICT"), nullable=True)
+    machine_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    labor_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    machine_cost_per_hour_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    labor_cost_per_hour_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    machine_cost_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    labor_cost_piasters: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ProductionMaterialConsumption(ERPBase):
     """Material quantity and cost issued from a warehouse to a production order."""
     __tablename__ = "production_material_consumptions"
