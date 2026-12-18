@@ -18,7 +18,7 @@ from app.domain_services import (
     ProductionMaterialReturnInput, return_material_from_production,
     ProductionWaste, ProductionWasteInput, record_production_waste,
     ProductionOutput, ProductionOutputInput, record_production_output,
-    ProductionTimeEntryInput, record_production_time,
+    ProductionTimeEntryInput, record_production_time, production_order_actual_cost,
 )
 
 
@@ -743,6 +743,34 @@ class LedgerServiceTests(unittest.TestCase):
         self.session.commit()
         self.assertEqual(entry.machine_cost_piasters, 3000)
         self.assertEqual(entry.machine_cost_per_hour_piasters, 6000)
+
+    def test_production_order_actual_cost_aggregates_time_entries(self):
+        machine = Machine(
+            code="M-COST", name="Indoor printer", process_type="print",
+            running_cost_piasters_per_hour=6000,
+        )
+        self.session.add(machine)
+        self.session.flush()
+        self.production_order.machine_id = machine.id
+        record_production_time(
+            self.session, production_order_id=self.production_order.id,
+            entry=ProductionTimeEntryInput(
+                line_number=1, machine_minutes=30, labor_minutes=30,
+                labor_cost_per_hour_piasters=3000,
+            ),
+        )
+        self.session.commit()
+        cost = production_order_actual_cost(
+            self.session, production_order_id=self.production_order.id
+        )
+        self.assertEqual(cost.material_piasters, 0)
+        self.assertEqual(cost.machine_piasters, 3000)
+        self.assertEqual(cost.labor_piasters, 1500)
+        self.assertEqual(cost.total_piasters, 4500)
+
+    def test_production_order_actual_cost_rejects_unknown_order(self):
+        with self.assertRaisesRegex(DomainError, "not found"):
+            production_order_actual_cost(self.session, production_order_id=99999)
 
     def test_production_time_rejects_duplicate_lines_and_closed_orders(self):
         first = record_production_time(
