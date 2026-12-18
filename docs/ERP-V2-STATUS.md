@@ -76,8 +76,9 @@ Do not use the current branch for live financial books or opening balances. Trea
 
 
 ## Production output reporting
+- Added production time entries for machine runtime and labor minutes, linked to production orders. Machine hourly rates are read from the machine master and both machine/labor rates are snapshotted on each entry; costs use minute-based half-up rounding. Duplicate lines, inactive/mismatched machines, zero-duration entries and closed orders are rejected.
 - Added production output records with separate accepted and rejected quantities.
 - Rejected quantity requires a reason and is not counted as completed good production.
 - Accepted quantities accumulate against the production order's planned quantity; the order moves to in-progress on first report and completed when the planned good quantity is reached.
 - Tests cover partial output, rejection reasons, overproduction prevention and automatic completion.
-- This records quantities only; finished-goods stock receipt, scrap disposition, labor/machine time capture and WIP accounting remain outstanding. Concurrent completion posting still requires database-level locking.
+- This records quantities only; finished-goods stock receipt, scrap disposition, labor/machine time capture is now recorded with rate snapshots; however, aggregating these entries into final production costing, finished-goods stock receipt, scrap disposition and WIP accounting remain outstanding. Concurrent completion posting still requires database-level locking.
