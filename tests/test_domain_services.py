@@ -18,7 +18,7 @@ from app.domain_services import (
     ProductionMaterialReturnInput, return_material_from_production,
     ProductionWaste, ProductionWasteInput, record_production_waste,
     ProductionOutput, ProductionOutputInput, record_production_output,
-    ProductionTimeEntryInput, record_production_time, production_order_actual_cost,
+    ProductionTimeEntryInput, record_production_time, production_order_actual_cost, production_order_cost_summary,
 )
 
 
@@ -767,6 +767,44 @@ class LedgerServiceTests(unittest.TestCase):
         self.assertEqual(cost.machine_piasters, 3000)
         self.assertEqual(cost.labor_piasters, 1500)
         self.assertEqual(cost.total_piasters, 4500)
+
+    def test_production_cost_summary_uses_only_accepted_output_for_unit_cost(self):
+        machine = Machine(
+            code="M-SUM", name="Printer", process_type="print",
+            running_cost_piasters_per_hour=6000,
+        )
+        self.session.add(machine)
+        self.session.flush()
+        self.production_order.machine_id = machine.id
+        record_production_time(
+            self.session, production_order_id=self.production_order.id,
+            entry=ProductionTimeEntryInput(
+                line_number=1, machine_minutes=30, labor_minutes=30,
+                labor_cost_per_hour_piasters=3000,
+            ),
+        )
+        record_production_output(
+            self.session, production_order_id=self.production_order.id,
+            output=ProductionOutputInput(
+                line_number=1, accepted_quantity_milli=800,
+                rejected_quantity_milli=200, rejection_reason="عيب جودة",
+            ),
+        )
+        self.session.commit()
+        summary = production_order_cost_summary(
+            self.session, production_order_id=self.production_order.id
+        )
+        self.assertEqual(summary.accepted_quantity_milli, 800)
+        self.assertEqual(summary.rejected_quantity_milli, 200)
+        self.assertEqual(summary.cost.total_piasters, 4500)
+        self.assertEqual(summary.unit_cost_piasters, 5625)
+
+    def test_production_cost_summary_has_no_unit_cost_without_good_output(self):
+        summary = production_order_cost_summary(
+            self.session, production_order_id=self.production_order.id
+        )
+        self.assertEqual(summary.accepted_quantity_milli, 0)
+        self.assertIsNone(summary.unit_cost_piasters)
 
     def test_production_order_actual_cost_rejects_unknown_order(self):
         with self.assertRaisesRegex(DomainError, "not found"):
