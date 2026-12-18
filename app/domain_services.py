@@ -118,6 +118,48 @@ def production_order_actual_cost(session: Session, *, production_order_id: int) 
     )
 
 
+@dataclass(frozen=True)
+class ProductionOrderCostSummary:
+    cost: ProductionCost
+    accepted_quantity_milli: int
+    rejected_quantity_milli: int
+    unit_cost_piasters: int | None
+
+
+def production_order_cost_summary(
+    session: Session, *, production_order_id: int
+) -> ProductionOrderCostSummary:
+    """Summarize actual cost and cost per accepted good unit.
+
+    Rejected quantities are disclosed separately and excluded from the
+    denominator. If no accepted output exists, unit cost is None.
+    """
+    cost = production_order_actual_cost(
+        session, production_order_id=production_order_id
+    )
+    accepted = session.scalar(select(func.coalesce(func.sum(
+        ProductionOutput.accepted_quantity_milli
+    ), 0)).where(
+        ProductionOutput.production_order_id == production_order_id
+    )) or 0
+    rejected = session.scalar(select(func.coalesce(func.sum(
+        ProductionOutput.rejected_quantity_milli
+    ), 0)).where(
+        ProductionOutput.production_order_id == production_order_id
+    )) or 0
+    unit_cost = None
+    if accepted:
+        unit_cost = int((
+            Decimal(cost.total_piasters) * Decimal(1000) / Decimal(accepted)
+        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return ProductionOrderCostSummary(
+        cost=cost,
+        accepted_quantity_milli=int(accepted),
+        rejected_quantity_milli=int(rejected),
+        unit_cost_piasters=unit_cost,
+    )
+
+
 def stock_balance_milli(
     session: Session, *, warehouse_id: int, material_id: int
 ) -> int:
