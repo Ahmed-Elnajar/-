@@ -18,7 +18,7 @@ from app.domain_models import (
     CustomerReceipt, ReceiptAllocation, SalesInvoice, SalesInvoiceLine, StockMovement,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation, ProductionMaterialReturn, ProductionWaste, ProductionOutput,
     PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
-    ProductionOrder, ProductionMaterialConsumption,
+    ProductionOrder, ProductionMaterialConsumption, ProductionTimeEntry, Machine,
 )
 
 
@@ -1001,6 +1001,71 @@ def record_production_waste(
         quantity_milli=waste.quantity_milli,
         unit_cost_piasters=consumption.unit_cost_piasters,
         total_cost_piasters=total_cost, reason=reason,
+    )
+    session.add(record)
+    session.flush()
+    return record
+
+
+@dataclass(frozen=True)
+class ProductionTimeEntryInput:
+    line_number: int
+    machine_minutes: int = 0
+    labor_minutes: int = 0
+    labor_cost_per_hour_piasters: int = 0
+    machine_id: int | None = None
+
+
+def record_production_time(
+    session: Session, *, production_order_id: int,
+    entry: ProductionTimeEntryInput,
+) -> ProductionTimeEntry:
+    """Capture machine/labor time with immutable hourly-rate snapshots.
+
+    Machine hourly cost comes from the selected machine master record;
+    labor hourly cost is supplied for the employee/team rate in effect.
+    Caller owns the transaction.
+    """
+    if isinstance(production_order_id, bool) or not isinstance(production_order_id, int) or production_order_id <= 0:
+        raise DomainError("A valid production order is required")
+    if not isinstance(entry, ProductionTimeEntryInput):
+        raise DomainError("Invalid production time entry")
+    if isinstance(entry.line_number, bool) or not isinstance(entry.line_number, int) or entry.line_number <= 0:
+        raise DomainError("Production time line number must be positive")
+    _nonnegative_int(entry.machine_minutes, "machine_minutes")
+    _nonnegative_int(entry.labor_minutes, "labor_minutes")
+    _nonnegative_int(entry.labor_cost_per_hour_piasters, "labor_cost_per_hour_piasters")
+    if entry.machine_minutes + entry.labor_minutes <= 0:
+        raise DomainError("At least one machine or labor minute is required")
+    order = session.get(ProductionOrder, production_order_id)
+    if order is None or order.status not in {"planned", "in_progress"}:
+        raise DomainError("Production order was not found or is not open for time entry")
+    if session.scalar(select(ProductionTimeEntry.id).where(
+        ProductionTimeEntry.production_order_id == production_order_id,
+        ProductionTimeEntry.line_number == entry.line_number,
+    )) is not None:
+        raise DomainError("Production time line already exists")
+    machine_id = entry.machine_id if entry.machine_id is not None else order.machine_id
+    if order.machine_id is not None and machine_id != order.machine_id:
+        raise DomainError("Machine does not match the production order")
+    machine = session.get(Machine, machine_id) if machine_id is not None else None
+    if machine_id is not None and (machine is None or not machine.is_active):
+        raise DomainError("Machine was not found or is inactive")
+    machine_rate = machine.running_cost_piasters_per_hour if machine is not None else 0
+    costs = calculate_production_cost(
+        material_lines=[], machine_minutes=entry.machine_minutes,
+        machine_cost_per_hour_piasters=machine_rate,
+        labor_minutes=entry.labor_minutes,
+        labor_cost_per_hour_piasters=entry.labor_cost_per_hour_piasters,
+    )
+    record = ProductionTimeEntry(
+        production_order_id=production_order_id, line_number=entry.line_number,
+        machine_id=machine.id if machine is not None else None,
+        machine_minutes=entry.machine_minutes, labor_minutes=entry.labor_minutes,
+        machine_cost_per_hour_piasters=machine_rate,
+        labor_cost_per_hour_piasters=entry.labor_cost_per_hour_piasters,
+        machine_cost_piasters=costs.machine_piasters,
+        labor_cost_piasters=costs.labor_piasters,
     )
     session.add(record)
     session.flush()
