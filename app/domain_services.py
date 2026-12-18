@@ -19,6 +19,7 @@ from app.domain_models import (
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation, ProductionMaterialReturn, ProductionWaste, ProductionOutput,
     PurchaseReceipt, PurchaseReceiptLine, Material, Warehouse,
     ProductionOrder, ProductionMaterialConsumption, ProductionTimeEntry, Machine,
+    FinishedProduct, FinishedGoodsReceipt, FinishedGoodsMovement,
 )
 
 
@@ -158,6 +159,86 @@ def production_order_cost_summary(
         rejected_quantity_milli=int(rejected),
         unit_cost_piasters=unit_cost,
     )
+
+ 
+def finished_goods_balance_milli(
+    session: Session, *, warehouse_id: int, product_id: int
+) -> int:
+    """Return finished-product on-hand quantity in thousandths."""
+    rows = session.execute(
+        select(FinishedGoodsMovement.movement_type, func.sum(FinishedGoodsMovement.quantity_milli))
+        .where(
+            FinishedGoodsMovement.warehouse_id == warehouse_id,
+            FinishedGoodsMovement.product_id == product_id,
+        )
+        .group_by(FinishedGoodsMovement.movement_type)
+    ).all()
+    balance = 0
+    for movement_type, quantity in rows:
+        if movement_type == "receipt":
+            balance += int(quantity or 0)
+        elif movement_type == "issue":
+            balance -= int(quantity or 0)
+        else:
+            raise DomainError(f"Unsupported finished-goods movement type: {movement_type}")
+    return balance
+
+
+def receive_finished_goods(
+    session: Session, *, number: str, production_order_id: int,
+    product_id: int, warehouse_id: int,
+) -> FinishedGoodsReceipt:
+    """Receive all accepted output from a completed order into finished stock.
+
+    Exactly one receipt is allowed per production order. Caller owns the
+    transaction; receipt header and immutable stock movement commit together.
+    """
+    if not isinstance(number, str) or not number.strip() or len(number.strip()) > 50:
+        raise DomainError("A valid finished-goods receipt number is required")
+    for value, label in ((production_order_id, "production_order_id"),
+                         (product_id, "product_id"), (warehouse_id, "warehouse_id")):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise DomainError(f"{label} must be a positive integer")
+    order = session.get(ProductionOrder, production_order_id)
+    product = session.get(FinishedProduct, product_id)
+    warehouse = session.get(Warehouse, warehouse_id)
+    if order is None or order.status != "completed":
+        raise DomainError("Finished goods can only be received from a completed production order")
+    if product is None or not product.is_active:
+        raise DomainError("Finished product was not found or is inactive")
+    if warehouse is None or not warehouse.is_active:
+        raise DomainError("Warehouse was not found or is inactive")
+    if session.scalar(select(FinishedGoodsReceipt.id).where(
+        FinishedGoodsReceipt.production_order_id == production_order_id
+    )) is not None:
+        raise DomainError("Finished goods were already received for this production order")
+    if session.scalar(select(FinishedGoodsReceipt.id).where(
+        FinishedGoodsReceipt.number == number.strip()
+    )) is not None:
+        raise DomainError("Finished-goods receipt number already exists")
+    summary = production_order_cost_summary(
+        session, production_order_id=production_order_id
+    )
+    quantity = summary.accepted_quantity_milli
+    if quantity <= 0 or summary.unit_cost_piasters is None:
+        raise DomainError("Production order has no accepted quantity to receive")
+    total_cost = summary.cost.total_piasters
+    receipt = FinishedGoodsReceipt(
+        number=number.strip(), production_order_id=production_order_id,
+        product_id=product_id, warehouse_id=warehouse_id,
+        quantity_milli=quantity, unit_cost_piasters=summary.unit_cost_piasters,
+        total_cost_piasters=total_cost,
+    )
+    session.add(receipt)
+    session.flush()
+    session.add(FinishedGoodsMovement(
+        warehouse_id=warehouse_id, product_id=product_id,
+        movement_type="receipt", quantity_milli=quantity,
+        unit_cost_piasters=summary.unit_cost_piasters,
+        source_type="production_receipt", source_id=receipt.id,
+    ))
+    session.flush()
+    return receipt
 
 
 def stock_balance_milli(
