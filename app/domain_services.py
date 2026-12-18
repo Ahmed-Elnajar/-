@@ -74,6 +74,50 @@ def calculate_production_cost(
     return ProductionCost(material_total, machine_total, labor_total, other_cost_piasters)
 
 
+def production_order_actual_cost(session: Session, *, production_order_id: int) -> ProductionCost:
+    """Return actual accumulated production cost from immutable source records.
+
+    Net material cost equals issued material less returned unused material.
+    Recorded waste remains part of consumed material cost. Machine/labor
+    costs come from their time-entry snapshots. This is a read-only summary;
+    it does not post WIP or finished goods to the general ledger.
+    """
+    if isinstance(production_order_id, bool) or not isinstance(production_order_id, int) or production_order_id <= 0:
+        raise DomainError("A valid production order is required")
+    order = session.get(ProductionOrder, production_order_id)
+    if order is None:
+        raise DomainError("Production order was not found")
+
+    issued = session.scalar(select(func.coalesce(func.sum(
+        ProductionMaterialConsumption.total_cost_piasters
+    ), 0)).where(
+        ProductionMaterialConsumption.production_order_id == production_order_id
+    )) or 0
+    returned = session.scalar(select(func.coalesce(func.sum(
+        ProductionMaterialReturn.total_cost_piasters
+    ), 0)).where(
+        ProductionMaterialReturn.production_order_id == production_order_id
+    )) or 0
+    machine = session.scalar(select(func.coalesce(func.sum(
+        ProductionTimeEntry.machine_cost_piasters
+    ), 0)).where(
+        ProductionTimeEntry.production_order_id == production_order_id
+    )) or 0
+    labor = session.scalar(select(func.coalesce(func.sum(
+        ProductionTimeEntry.labor_cost_piasters
+    ), 0)).where(
+        ProductionTimeEntry.production_order_id == production_order_id
+    )) or 0
+    if returned > issued:
+        raise DomainError("Returned material cost exceeds issued material cost")
+    return ProductionCost(
+        material_piasters=int(issued - returned),
+        machine_piasters=int(machine),
+        labor_piasters=int(labor),
+        other_piasters=0,
+    )
+
+
 def stock_balance_milli(
     session: Session, *, warehouse_id: int, material_id: int
 ) -> int:
