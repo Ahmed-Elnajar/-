@@ -75,6 +75,13 @@ Do not use the current branch for live financial books or opening balances. Trea
 - Waste capture is not yet posted to a WIP/production variance general-ledger account; transaction commit/rollback remains caller-managed.
 
 
+## Finished goods receipt foundation
+- Added a separate finished-product master, receipt document and immutable finished-goods stock ledger. Finished products are not stored as raw materials and do not alter raw-material balances.
+- A receipt is allowed only for a completed production order with accepted output, active product and active warehouse. One receipt per production order is enforced by a unique database constraint; duplicate receipt numbers are rejected.
+- Receipt quantity and unit cost are snapshotted from accepted production output and the production cost summary. Receipt header and stock movement must be committed or rolled back in the caller's transaction.
+- Tests cover completed-order requirement, receipt quantity, duplicate prevention and isolation from raw-material stock.
+- Finished-goods issues/sales, returns, valuation layers, WIP/GL posting and database-level concurrency locking are not yet implemented.
+
 ## Production output reporting
 - Added production time entries for machine runtime and labor minutes, linked to production orders. Machine hourly rates are read from the machine master and both machine/labor rates are snapshotted on each entry; costs use minute-based half-up rounding. Duplicate lines, inactive/mismatched machines, zero-duration entries and closed orders are rejected.
 - Added production output records with separate accepted and rejected quantities.
