@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation, PurchaseReceiptLine, PurchaseReceipt, ProductionOrder, ProductionMaterialConsumption, WorkOrder, Service
+from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation, PurchaseReceiptLine, PurchaseReceipt, ProductionOrder, ProductionMaterialConsumption, ProductionTimeEntry, Machine, WorkOrder, Service
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
@@ -18,6 +18,7 @@ from app.domain_services import (
     ProductionMaterialReturnInput, return_material_from_production,
     ProductionWaste, ProductionWasteInput, record_production_waste,
     ProductionOutput, ProductionOutputInput, record_production_output,
+    ProductionTimeEntryInput, record_production_time,
 )
 
 
@@ -718,6 +719,51 @@ class LedgerServiceTests(unittest.TestCase):
             )
         self.session.rollback()
 
+
+    def test_production_time_captures_machine_and_labor_cost_snapshots(self):
+        machine = Machine(
+            code="M-TIME", name="Outdoor printer", process_type="print",
+            running_cost_piasters_per_hour=6000,
+        )
+        self.session.add(machine)
+        self.session.flush()
+        self.production_order.machine_id = machine.id
+        entry = record_production_time(
+            self.session, production_order_id=self.production_order.id,
+            entry=ProductionTimeEntryInput(
+                line_number=1, machine_minutes=30, labor_minutes=15,
+                labor_cost_per_hour_piasters=2400,
+            ),
+        )
+        self.session.commit()
+        self.assertEqual(entry.machine_cost_piasters, 3000)
+        self.assertEqual(entry.labor_cost_piasters, 600)
+        self.assertEqual(entry.machine_cost_per_hour_piasters, 6000)
+        machine.running_cost_piasters_per_hour = 12000
+        self.session.commit()
+        self.assertEqual(entry.machine_cost_piasters, 3000)
+        self.assertEqual(entry.machine_cost_per_hour_piasters, 6000)
+
+    def test_production_time_rejects_duplicate_lines_and_closed_orders(self):
+        first = record_production_time(
+            self.session, production_order_id=self.production_order.id,
+            entry=ProductionTimeEntryInput(line_number=1, labor_minutes=10),
+        )
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "already exists"):
+            record_production_time(
+                self.session, production_order_id=self.production_order.id,
+                entry=ProductionTimeEntryInput(line_number=1, labor_minutes=5),
+            )
+        self.session.rollback()
+        self.production_order.status = "completed"
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "not open"):
+            record_production_time(
+                self.session, production_order_id=self.production_order.id,
+                entry=ProductionTimeEntryInput(line_number=2, labor_minutes=5),
+            )
+        self.session.rollback()
 
     def test_partial_production_output_tracks_good_and_rejected_separately(self):
         output = record_production_output(
