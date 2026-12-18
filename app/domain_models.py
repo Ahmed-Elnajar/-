@@ -248,6 +248,54 @@ class StockMovement(ERPBase):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("erp_users.id", ondelete="RESTRICT"), nullable=True)
 
 
+class FinishedProduct(ERPBase):
+    """Sellable finished-good SKU, kept separate from raw materials."""
+    __tablename__ = "finished_products"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(50), unique=True)
+    name: Mapped[str] = mapped_column(String(160), index=True)
+    base_unit: Mapped[str] = mapped_column(String(20))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class FinishedGoodsReceipt(ERPBase):
+    """One posted finished-goods receipt per completed production order."""
+    __tablename__ = "finished_goods_receipts"
+    __table_args__ = (
+        CheckConstraint("quantity_milli > 0", name="ck_fg_receipt_quantity_positive"),
+        CheckConstraint("unit_cost_piasters >= 0", name="ck_fg_receipt_cost_nonnegative"),
+        UniqueConstraint("production_order_id", name="uq_fg_receipt_production_order"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(50), unique=True)
+    production_order_id: Mapped[int] = mapped_column(ForeignKey("production_orders.id", ondelete="RESTRICT"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("finished_products.id", ondelete="RESTRICT"), index=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="RESTRICT"), index=True)
+    quantity_milli: Mapped[int] = mapped_column(Integer)
+    unit_cost_piasters: Mapped[int] = mapped_column(Integer)
+    total_cost_piasters: Mapped[int] = mapped_column(Integer)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FinishedGoodsMovement(ERPBase):
+    """Immutable finished-product stock ledger, isolated from raw-material stock."""
+    __tablename__ = "finished_goods_movements"
+    __table_args__ = (
+        CheckConstraint("quantity_milli > 0", name="ck_fg_movement_quantity_positive"),
+        CheckConstraint("unit_cost_piasters >= 0", name="ck_fg_movement_cost_nonnegative"),
+        UniqueConstraint("source_type", "source_id", "movement_type", name="uq_fg_movement_source"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="RESTRICT"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("finished_products.id", ondelete="RESTRICT"), index=True)
+    movement_type: Mapped[str] = mapped_column(String(20))
+    quantity_milli: Mapped[int] = mapped_column(Integer)
+    unit_cost_piasters: Mapped[int] = mapped_column(Integer)
+    source_type: Mapped[str] = mapped_column(String(40))
+    source_id: Mapped[int] = mapped_column(Integer)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class BusinessPartner(ERPBase):
     """Customer/supplier master shared by sales and purchasing workflows."""
     __tablename__ = "business_partners"
