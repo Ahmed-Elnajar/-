@@ -1,9 +1,11 @@
 from pathlib import Path
 from datetime import datetime
+import html
 import os
 import sys
-from fastapi import FastAPI, Request, Form, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Form, HTTPException, UploadFile, File
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine, String, Integer, DateTime, Text, ForeignKey, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -42,6 +44,16 @@ class Item(Base):
     name: Mapped[str] = mapped_column(String(180))
     unit: Mapped[str] = mapped_column(String(30), default="قطعة")
     qty_milli: Mapped[int] = mapped_column(Integer, default=0)
+class BrandSettings(Base):
+    __tablename__ = "brand_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_name: Mapped[str] = mapped_column(String(180), default="اسم الشركة المستخدمة")
+    phone: Mapped[str] = mapped_column(String(60), default="")
+    address: Mapped[str] = mapped_column(String(250), default="")
+    tax_number: Mapped[str] = mapped_column(String(80), default="")
+    logo_filename: Mapped[str] = mapped_column(String(100), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
 class Event(Base):
     __tablename__ = "events"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -51,8 +63,39 @@ class Event(Base):
 
 Base.metadata.create_all(engine)
 app = FastAPI(title="Advertising & Print ERP Pilot")
+ASSETS = Path(__file__).resolve().parent / "assets"
+COMPANY_ASSETS = DATA / "company-assets"
+ASSETS.mkdir(parents=True, exist_ok=True)
+COMPANY_ASSETS.mkdir(parents=True, exist_ok=True)
+app.mount("/assets", StaticFiles(directory=ASSETS), name="assets")
+
+def current_brand():
+    with Session() as s:
+        brand = s.get(BrandSettings, 1)
+        if brand is None:
+            brand = BrandSettings(id=1, company_name="اسم الشركة المستخدمة")
+            s.add(brand)
+            s.commit()
+        return {"company_name": brand.company_name, "phone": brand.phone, "address": brand.address, "tax_number": brand.tax_number, "logo_filename": brand.logo_filename}
+
+@app.get("/brand/logo")
+def brand_logo():
+    brand = current_brand()
+    if brand["logo_filename"]:
+        candidate = COMPANY_ASSETS / brand["logo_filename"]
+        if candidate.is_file() and candidate.parent == COMPANY_ASSETS:
+            return FileResponse(candidate)
+    default_logo = ASSETS / "roya-brand.webp"
+    if default_logo.is_file():
+        return FileResponse(default_logo, media_type="image/webp")
+    raise HTTPException(404, "لا يوجد شعار")
+
 
 def layout(body: str) -> str:
+    brand = current_brand()
+    company_name = html.escape(brand["company_name"])
+    company_phone = html.escape(brand["phone"])
+    logo = "<img src=\"/brand/logo\" alt=\"شعار الشركة\" style=\"max-height:76px;max-width:220px;object-fit:contain;background:white;border-radius:8px;padding:5px\">" if (brand["logo_filename"] or (ASSETS / "roya-brand.webp").is_file()) else ""
     return f"""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>إدارة المطبعة</title><style>
 body{{font-family:Tahoma,Arial;background:#f3f5f8;color:#182230;margin:0}}header{{background:#14283f;color:white;padding:22px 5vw}}
@@ -62,9 +105,9 @@ a,button{{background:#176b87;color:white;padding:10px 15px;border:0;border-radiu
 input,select,textarea{{padding:10px;border:1px solid #cbd5df;border-radius:6px;margin:5px;max-width:100%}}
 table{{width:100%;border-collapse:collapse;background:white}}td,th{{padding:10px;border-bottom:1px solid #e5eaf0;text-align:right}}
 small{{color:#64748b}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}}
-</style><header><h1>نظام إدارة الدعاية والمطبعة</h1><div>الإصدار التجريبي — وضع جهاز واحد</div></header><main>
-<nav><a href="/">الرئيسية</a><a href="/parties">العملاء والموردون</a><a href="/jobs">أوامر الشغل</a><a href="/items">الأصناف والمخزون</a><a href="/events">سجل العمليات</a></nav>{body}
-<footer><small>نسخة تطوير أولية — لا تستخدم للأرصدة أو القيود المالية الحقيقية قبل استكمال التحقق.</small></footer></main></html>"""
+</style><header><div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">{logo}<div><h1>نظام إدارة الدعاية والمطبعة</h1><div>{company_name} — {company_phone}</div></div></div><div>الإصدار التجريبي — وضع جهاز واحد</div></header><main>
+<nav><a href="/">الرئيسية</a><a href="/parties">العملاء والموردون</a><a href="/jobs">أوامر الشغل</a><a href="/items">الأصناف والمخزون</a><a href="/events">سجل العمليات</a><a href="/settings">بيانات الشركة</a></nav>{body}
+<footer><small>نسخة تطوير أولية — لا تستخدم للأرصدة أو القيود المالية الحقيقية قبل استكمال التحقق.</small><p><small>حقوق الحفظ والتطوير محفوظة لشركة رؤية براند | إدارة م. أحمد النجار | 01062167763</small></p></footer></main></html>"""
 
 @app.get("/", response_class=HTMLResponse)
 def home():
@@ -129,3 +172,63 @@ def events():
 
 @app.get("/health")
 def health(): return {"status":"ok","mode":"single-device-pilot"}
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page():
+    b = current_brand()
+    return layout(f"""<div class="card"><h2>بيانات الشركة المستخدمة للنظام</h2>
+<p>يمكن لكل منشأة إدخال بياناتها وشعارها ليظهرا في واجهة البرنامج والمطبوعات والتقارير التي ستضاف لاحقًا.</p>
+<form method="post" action="/settings" enctype="multipart/form-data">
+<label>اسم الشركة / المنشأة</label><br><input name="company_name" maxlength="180" required value="{html.escape(b['company_name'], quote=True)}"><br>
+<label>رقم الهاتف</label><br><input name="phone" maxlength="60" value="{html.escape(b['phone'], quote=True)}"><br>
+<label>العنوان</label><br><input name="address" maxlength="250" value="{html.escape(b['address'], quote=True)}"><br>
+<label>الرقم الضريبي</label><br><input name="tax_number" maxlength="80" value="{html.escape(b['tax_number'], quote=True)}"><br>
+<label>شعار الشركة (PNG / JPG / WEBP — بحد أقصى 3 ميجابايت)</label><br><input type="file" name="logo" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"><br>
+<button type="submit">حفظ بيانات الشركة</button></form></div>
+<div class="card"><h3>بيانات حقوق البرنامج</h3><p>حقوق الحفظ والتطوير: شركة رؤية براند</p><p>الإدارة الفنية: م. أحمد النجار — 01062167763</p></div>""")
+
+@app.post("/settings")
+async def save_settings(
+    company_name: str = Form(...), phone: str = Form(""),
+    address: str = Form(""), tax_number: str = Form(""),
+    logo: UploadFile | None = File(None),
+):
+    company_name = company_name.strip()
+    if not company_name:
+        raise HTTPException(400, "اسم الشركة مطلوب")
+    for value, limit, label in [
+        (phone, 60, "الهاتف"), (address, 250, "العنوان"),
+        (tax_number, 80, "الرقم الضريبي"),
+    ]:
+        if len(value.strip()) > limit:
+            raise HTTPException(400, f"حقل {label} أطول من المسموح")
+    logo_filename = ""
+    if logo is not None and logo.filename:
+        raw = await logo.read(3 * 1024 * 1024 + 1)
+        if len(raw) > 3 * 1024 * 1024:
+            raise HTTPException(413, "حجم الشعار أكبر من 3 ميجابايت")
+        signatures = [
+            (b"\x89PNG\r\n\x1a\n", "company-logo.png"),
+            (b"\xff\xd8\xff", "company-logo.jpg"),
+            (b"RIFF", "company-logo.webp"),
+        ]
+        selected = next((name for sig, name in signatures if raw.startswith(sig)), None)
+        if selected is None or (selected.endswith(".webp") and raw[8:12] != b"WEBP"):
+            raise HTTPException(400, "صيغة ملف الشعار غير مدعومة أو الملف غير صالح")
+        (COMPANY_ASSETS / selected).write_bytes(raw)
+        logo_filename = selected
+    with Session() as s:
+        b = s.get(BrandSettings, 1)
+        if b is None:
+            b = BrandSettings(id=1, company_name=company_name)
+            s.add(b)
+        b.company_name = company_name
+        b.phone = phone.strip()
+        b.address = address.strip()
+        b.tax_number = tax_number.strip()
+        if logo_filename:
+            b.logo_filename = logo_filename
+        s.add(Event(action="تحديث بيانات الشركة", details=company_name))
+        s.commit()
+    return RedirectResponse("/settings", status_code=303)
