@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.accounting import AccountingError, JournalLine
-from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation, PurchaseReceiptLine, PurchaseReceipt, ProductionOrder, ProductionMaterialConsumption, ProductionTimeEntry, Machine, WorkOrder, Service
+from app.domain_models import Account, BusinessPartner, CustomerReceipt, ERPBase, Material, Warehouse, StockMovement, JournalEntryRecord, JournalLineRecord, ReceiptAllocation, SalesInvoiceLine, SupplierBillLine, SupplierPaymentAllocation, PurchaseReceiptLine, PurchaseReceipt, ProductionOrder, ProductionMaterialConsumption, ProductionTimeEntry, Machine, WorkOrder, Service, FinishedProduct, FinishedGoodsReceipt
 from app.domain_services import (
     DomainError, calculate_production_cost, line_cost_piasters,
     record_stock_movement, record_stock_transfer, stock_balance_milli, post_journal_entry,
@@ -19,6 +19,7 @@ from app.domain_services import (
     ProductionWaste, ProductionWasteInput, record_production_waste,
     ProductionOutput, ProductionOutputInput, record_production_output,
     ProductionTimeEntryInput, record_production_time, production_order_actual_cost, production_order_cost_summary,
+    receive_finished_goods, finished_goods_balance_milli,
 )
 
 
@@ -878,6 +879,49 @@ class LedgerServiceTests(unittest.TestCase):
             record_production_output(
                 self.session, production_order_id=self.production_order.id,
                 output=ProductionOutputInput(line_number=1, accepted_quantity_milli=1001),
+            )
+        self.session.rollback()
+
+
+    def test_finished_goods_receipt_is_separate_and_prevents_duplicate(self):
+        product = FinishedProduct(code="FG1", name="Banner print", base_unit="m2")
+        self.session.add(product)
+        self.session.flush()
+        record_production_output(
+            self.session, production_order_id=self.production_order.id,
+            output=ProductionOutputInput(line_number=1, accepted_quantity_milli=1000),
+        )
+        self.session.commit()
+        receipt = receive_finished_goods(
+            self.session, number="FGR-001",
+            production_order_id=self.production_order.id,
+            product_id=product.id, warehouse_id=self.warehouse.id,
+        )
+        self.session.commit()
+        self.assertEqual(receipt.quantity_milli, 1000)
+        self.assertEqual(finished_goods_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, product_id=product.id
+        ), 1000)
+        self.assertEqual(stock_balance_milli(
+            self.session, warehouse_id=self.warehouse.id, material_id=self.material.id
+        ), 0)
+        with self.assertRaisesRegex(DomainError, "already received"):
+            receive_finished_goods(
+                self.session, number="FGR-002",
+                production_order_id=self.production_order.id,
+                product_id=product.id, warehouse_id=self.warehouse.id,
+            )
+        self.session.rollback()
+
+    def test_finished_goods_cannot_be_received_before_order_completed(self):
+        product = FinishedProduct(code="FG2", name="Poster", base_unit="piece")
+        self.session.add(product)
+        self.session.commit()
+        with self.assertRaisesRegex(DomainError, "completed"):
+            receive_finished_goods(
+                self.session, number="FGR-003",
+                production_order_id=self.production_order.id,
+                product_id=product.id, warehouse_id=self.warehouse.id,
             )
         self.session.rollback()
 
